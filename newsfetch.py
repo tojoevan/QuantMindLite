@@ -364,19 +364,23 @@ def feed_urls(feed: NewsFeed) -> list:
     return urls
 
 
-def refresh_feed(db, feed: NewsFeed, limit: int = 60, retries: int = 1) -> dict:
+def refresh_feed(db, feed: NewsFeed, limit: int = 60, retries: int = None) -> dict:
     """抓取单个源并入库。返回统计；异常不抛出，写进 last_error 后返回。
 
-    retries：失败重试次数（默认 1）。大包源实测不稳定——东方财富
-    rss_partener.xml 约 780KB，经中继稳定 14-25s，单次请求常撞读超时；
-    读超时放宽到 30s 并重试一次，大概率就过。定时抓取每天跑，没必要因
-    一次抖动就把源记成 error。
+    retries：失败重试次数。不传则取 feed.retries（库里默认 3，即每个候选
+    URL 最多试 4 次）。这是**全源通用**机制：每个订阅源都有独立 retries 字段，
+    所有源经中继抓取时都可能出现偶发抖动（大包源如 870KB 的 RSS 更明显），
+    单次失败就记 error 太脆弱。故加重试 + 指数退避：首错等 2s、再等 4s、
+    再等 8s（封顶 10s），既给抖动中的链路恢复时间，又避免对上游猛打。
+    超时也从 30s 放宽到 45s，兜住大包源偶发的慢响应。定时抓取每天跑，
+    没必要因一次抖动就把源记成 error。
 
-    多实例容灾（2026-10-19）：主 URL（feed.url）失败后，依次尝试
+    多实例容灾（2026-10-19）：主 URL（feed.url）重试耗尽失败后，依次尝试
     feed.backup_urls 中的备用 URL；全部失败才记 error，并把最后一个错误
-    写入 last_error。成功时若用的是备用 URL，会在 last_error 里注明
-    「主源失败，备用 N 成功」便于排障（last_status 仍为 ok）。
+    写入 last_error（带「重试 N 次仍失败」与「主源失败，备用 N 成功」留痕）。
     """
+    if retries is None:
+        retries = feed.retries or 1
     conf = relay_conf(db)
     now = datetime.utcnow()
     raw, msg = None, ""
@@ -385,24 +389,27 @@ def refresh_feed(db, feed: NewsFeed, limit: int = 60, retries: int = 1) -> dict:
     for idx, url in enumerate(urls):
         for attempt in range(retries + 1):
             try:
-                raw = http_get(url, conf, timeout=30)
+                raw = http_get(url, conf, timeout=45)
                 used_url = url
                 break
             except Exception as e:
                 msg = f"{type(e).__name__}: {e}"[:400]
                 if attempt < retries:
-                    time.sleep(2)
+                    # 指数退避：2s → 4s → 8s … 封顶 10s，给抖动链路恢复时间
+                    time.sleep(min(2 * (2 ** attempt), 10))
         if raw is not None:
             break
-        # 主 URL 失败，继续尝试备用 URL（每个备用 URL 也带 retries 重试）
+        # 主 URL 重试耗尽失败，继续尝试备用 URL（每个备用 URL 也带 retries 重试）
         if idx < len(urls) - 1:
             msg = f"{msg}（主源失败，尝试备用 {idx + 1}）"[:400]
     if raw is None:
         feed.last_fetched = now
         feed.last_status = "error"
-        feed.last_error = msg
+        # 失败信息带重试次数，便于判断是真死源还是只是抖了一下
+        feed.last_error = f"重试 {retries} 次仍失败：{msg}"[:400]
         db.commit()
-        return {"feed_id": feed.id, "ok": False, "error": msg, "added": 0, "updated": 0}
+        return {"feed_id": feed.id, "ok": False, "status": "error", "empty": False,
+                "error": feed.last_error, "added": 0, "updated": 0}
 
     try:
         meta, entries = parse_feed(raw)

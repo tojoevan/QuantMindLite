@@ -39,7 +39,7 @@ from models import (
     ProjectCreate, ProjectOut, ProjectUpdate, PricePoint, PredictionCreate, PredictionOut,
     FeedbackCreate, FeedbackOut, FeedbackUpdate, ChartData, FetchReq, PriceOut,
     RoundtableSeatCreate, RoundtableSeatUpdate, RoundtableSeatOut,
-    RoundtablePostIn, RoundtablePostOut, RoundtableSettingsIn, RoundtableGenerateReq,
+    RoundtablePostIn, RoundtablePostOut, RoundtableSettingsIn,
     RoundtableArchiveReq,
     RoundtableReviewReq, RoundtableAnalyzeReq,
     RoundtableStyleCreate, RoundtableStyleUpdate, RoundtableStyleOut,
@@ -2287,7 +2287,7 @@ def rt_set_news_provider(body: dict, u: User = Depends(get_current_user), db: Se
 def rt_llm_stats(u: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """生成健康度：LLM 调用成功率与失败分析（管理员）。
 
-    数据源 llm_call_log（rt_generate 每次调用一行，含成败/错误分类/tokens/耗时/
+    数据源 llm_call_log（rt_submit_post / 观点分析 每次调用一行，含成败/错误分类/tokens/耗时/
     是否中继/是否触发超预算兜底）。口径：
       - 7d / 30d 两个窗口（按服务器本地日期切，UTC naive 存储）；
       - by_kind 为错误分类计数（budget=推理模型超预算、network=连接类、
@@ -2455,7 +2455,7 @@ def rt_analyze_run(body: Optional[RoundtableAnalyzeReq] = None,
             .order_by(RoundtableSeat.sort, RoundtableSeat.id).all())
     posts = [(name or "", p.content or "") for p, name in rows if (p.content or "").strip()]
     if not posts:
-        raise HTTPException(400, f"{date_s} 还没有任何席位观点，请先「生成今日讨论」或回填手动席位")
+        raise HTTPException(400, f"{date_s} 还没有任何席位观点，请先在席位卡片上「复制提示词」外部咨询后「粘贴反馈」")
     # 服务商名单独取一次（news_llm_conf 不回传该字段），供 llm_call_log 归因
     provider = (newsfetch.get_setting(db, NEWS_LLM_PROVIDER_KEY) or "deepseek").strip() or "deepseek"
     try:
@@ -2572,130 +2572,6 @@ def rt_put_settings(body: RoundtableSettingsIn, u: User = Depends(get_current_us
     return {"ok": True}
 
 
-@app.post("/api/roundtable/generate")
-def rt_generate(body: Optional[RoundtableGenerateReq] = None,
-                u: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """自动通道：对 mode=auto 且已配置 Key 的席位并发调用 LLM 生成今日观点并入库。"""
-    if not u.is_admin:
-        raise HTTPException(403, "forbidden")
-    _ensure_default_seats(db)
-    date_s = (body.date if body and body.date else _cn_today())
-    q = db.query(RoundtableSeat).filter(RoundtableSeat.enabled == 1, RoundtableSeat.mode == "auto")
-    if body and body.seat_ids:
-        q = q.filter(RoundtableSeat.id.in_(body.seat_ids))
-    seats = q.order_by(RoundtableSeat.sort, RoundtableSeat.id).all()
-    if not seats:
-        return {"date": date_s, "results": [],
-                "message": "没有可自动生成的席位（需在席位管理中将席位设为「自动」并配置 API Key）"}
-
-    snap = _build_snapshot(u, db)
-    # 近期相关资讯选条：主线程读库选好，工作线程只拼提示词（同 persona/路由的理由）。
-    # None = 选条失败不带资讯；[] = 无达标资讯（提示词明示，模型据此标「纯技术面」）。
-    news_items = _select_news_injection(u, db, date_s)
-    # 线程内只做网络调用（不碰 db session，SQLAlchemy Session 非线程安全），结果回主线程统一写库。
-    # 风格提示词在这里（主线程、有 db）就解析好——里面可能来自风格模板，工作线程取不到。
-    seat_meta = {s.id: {"name": s.name or "", "provider": s.provider or "deepseek",
-                        "model": s.model or "", "persona": _resolve_persona(s, db)} for s in seats}
-    # 出站路由（无 AAAA 的服务商自动走 rss-relay）必须在主线程算好——
-    # _llm_route 读 settings 表，工作线程不碰 db session。
-    confs = {}
-    for sid, m in seat_meta.items():
-        c = _get_llm_conf(db, m["provider"])
-        c.update(_llm_route(db, c["base_url"]))
-        confs[sid] = c
-
-    def _one(sid: int):
-        m = seat_meta[sid]
-        conf = confs[sid]
-        if not conf.get("api_key"):
-            return {"seat_id": sid, "seat_name": m["name"], "ok": False,
-                    "error": f"未配置 {m['provider']} 的 API Key",
-                    "stats": _llm_stats_base(sid, m, None)}
-        # 自定义服务商不在内置表里，取不到默认模型 → 必须显式指定，否则报错而不是崩
-        model = (m["model"] or conf.get("model")
-                 or (PROVIDER_DEFAULTS.get(m["provider"]) or {}).get("model", ""))
-        if not model:
-            return {"seat_id": sid, "seat_name": m["name"], "ok": False,
-                    "error": f"未指定模型，且服务商「{m['provider']}」没有默认模型",
-                    "stats": _llm_stats_base(sid, m, None)}
-        seat_obj = RoundtableSeat(id=sid, name=m["name"], persona=m["persona"])  # 仅用于拼提示词
-        prompt = _snapshot_prompt_text(snap, seat_obj, news_items=news_items)
-        stats = _llm_stats_base(sid, m, model, conf)
-        # 输出预算按持仓数动态定：正文 ≈ 400（总体判断+风险提示）+ 持仓数×50。
-        # 标定依据（2026-10-17 实测）：7 条真实输出 token 167–946、中位 518，
-        # 中文 ≈0.63 token/字，逐持仓点评随持仓数线性增长；13 持仓最长样本 946
-        # 已超原固定 900（finish=length 会截出半截正文，比空正文更危险）。
-        # 下限 900 保底、上限 4000 防呆；此为关思考场景的预算，若某席位开着
-        # 思考导致超预算，llm.py 内的自动关思考兜底会兜住。
-        n_holdings = len(snap.get("holdings") or [])
-        max_tokens = min(4000, max(900, 400 + n_holdings * 50))
-        try:
-            content = chat_complete(
-                conf["base_url"], conf["api_key"], model,
-                [{"role": "system", "content": _LLM_SYSTEM},
-                 {"role": "user", "content": prompt}],
-                max_tokens=max_tokens,
-                via_relay=conf.get("via_relay") or "",
-                relay_key=conf.get("relay_key") or "",
-                # 推理模型（deepseek-flash）思考与正文共享 max_tokens，圆桌长提示词下
-                # 思考发散会烧光预算（finish=length、正文空）。策略按 PROVIDER_DEFAULTS
-                # 的 "thinking" 字段走：deepseek=disabled；llm.py 内还有超预算自动兜底。
-                disable_thinking=(PROVIDER_DEFAULTS.get(m["provider"]) or {}).get("thinking") == "disabled",
-                stats=stats,
-            )
-        except Exception as e:
-            stats["error"] = str(e)[:500]
-            return {"seat_id": sid, "seat_name": m["name"], "ok": False,
-                    "error": str(e), "model": model, "stats": stats}
-        if not content.strip():
-            return {"seat_id": sid, "seat_name": m["name"], "ok": False,
-                    "error": "模型返回为空", "model": model, "stats": stats}
-        return {"seat_id": sid, "seat_name": m["name"], "ok": True,
-                "content": content, "model": model, "stats": stats}
-
-    results = []
-    with ThreadPoolExecutor(max_workers=min(3, len(seats))) as ex:
-        for r in ex.map(_one, [s.id for s in seats]):
-            results.append(r)
-    # 每次调用（无论成败）落一行 llm_call_log，供「生成健康度」统计与失败追溯
-    for r in results:
-        try:
-            _log_llm_call(db, r.get("seat_id"), r.get("seat_name"), r.get("stats") or {},
-                          ok=bool(r.get("ok")), error=r.get("error") or "")
-        except Exception as e:
-            logger.warning("llm_call_log 写入失败: %s", e)
-            db.rollback()
-    # 主线程统一写库；每条观点入库后同步进论坛存档（同一「席位 × 日期」一个主题帖）
-    seat_by_id = {s.id: s for s in seats}
-    for r in results:
-        if not r.get("ok"):
-            continue
-        seat = seat_by_id.get(r["seat_id"])
-        if seat is None:                        # 理论上不会发生，防御性跳过
-            continue
-        post = _upsert_post(db, date_s, r["seat_id"], r["content"], "auto", r.get("model") or "")
-        thread_id, archived = None, False
-        try:
-            thread_id, archived = _sync_roundtable_forum(db, post, seat, r["content"])
-            db.commit()
-        except Exception as e:                  # 存档失败不回滚观点本身（已提交）
-            db.rollback()
-            logger.warning("圆桌自动观点同步论坛失败（seat=%s date=%s）：%s", r["seat_id"], date_s, e)
-            thread_id = None
-        r["thread_id"] = thread_id
-        r["archived"] = archived                # True=新增一层存档；False=内容未变、未重复写
-    # 资讯注入登记（防同一事件连日重复喂）：只有本次真的生成了观点才登记——
-    # 全失败也登记会把当日额度消耗掉，下次重跑反而没有资讯可看。
-    if news_items and any(r.get("ok") for r in results):
-        try:
-            n = newsai.log_injections(db, date_s, [x["id"] for x in news_items])
-            logger.info("资讯注入登记：%s 选中 %d 条（新增登记 %d）", date_s, len(news_items), n)
-        except Exception as e:
-            logger.warning("资讯注入登记失败（不影响观点本身）：%s", e)
-            db.rollback()
-    return {"date": date_s, "results": results}
-
-
 # ---------------- 论坛（主题帖 + 跟帖；用户与 Agent 共同讨论） ----------------
 FM_MAX_TITLE = 200
 FM_MAX_CONTENT = 20000
@@ -2711,7 +2587,7 @@ FM_NEWS_NAME = "市场概要"
 FM_NEWS_ROLE = "自动"
 
 # ---- 圆桌观点 → 论坛存档（方便后期回看历史信息）----
-# 由圆桌的两个写入口调用：rt_submit_post（手动粘贴回填）、rt_generate（LLM 自动生成）。
+# 由圆桌的手动粘贴回填入口 rt_submit_post 调用。
 # 存档语义**刻意与圆桌不同**：圆桌是「每个席位每天一条、重复提交覆盖」，
 # 而论坛帖要能回看修订过程，所以同一「席位 × 日期」固定一个主题帖，
 # 内容有变化时在该帖内**追加一层跟帖**（并标注第几次更新），内容没变则不写。
@@ -3752,6 +3628,7 @@ def _news_feed_out(db, f: NewsFeed) -> NewsFeedOut:
     return NewsFeedOut(
         id=f.id, title=f.title or "", url=f.url or "", site_url=f.site_url or "",
         category=f.category or "", enabled=1 if f.enabled else 0, sort=f.sort or 0,
+        retries=f.retries or 3,
         last_fetched=f.last_fetched.isoformat() + "Z" if f.last_fetched else None,
         last_status=f.last_status or "", last_error=f.last_error or "",
         item_count=int(n),
@@ -3804,7 +3681,8 @@ def news_add_feed(body: NewsFeedCreate, u: User = Depends(get_current_user),
     if db.query(NewsFeed).filter(NewsFeed.url == url).first():
         raise HTTPException(400, "该 Feed 地址已存在")
     f = NewsFeed(url=url[:600], title=(body.title or "").strip()[:200],
-                 category=(body.category or "").strip()[:32])
+                 category=(body.category or "").strip()[:32],
+                 retries=max(0, int(body.retries or 3)))
     db.add(f)
     db.commit()
     db.refresh(f)
@@ -3899,6 +3777,8 @@ def news_update_feed(fid: int, body: NewsFeedUpdate, u: User = Depends(get_curre
         f.enabled = 1 if body.enabled else 0
     if body.sort is not None:
         f.sort = body.sort
+    if body.retries is not None:
+        f.retries = max(0, int(body.retries))
     db.commit()
     return _news_feed_out(db, f)
 

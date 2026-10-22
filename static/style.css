@@ -1121,6 +1121,7 @@ th { color: var(--muted); font-weight: 600; }
 
 /* --- 订阅管理（管理员） --- */
 .nm-table td { vertical-align: middle; }
+.nm-retry { width: 56px; padding: 2px 4px; text-align: center; }
 .nm-url { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nm-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .nm-ok { color: var(--green); }

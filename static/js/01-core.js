@@ -1,10 +1,28 @@
 // 01-core —— 请求封装 / 主题 / 全局状态 / 通用工具
 // 由原 app.js 按顶层边界原样拆分而来（经典脚本，按序加载，共享全局作用域）
+// 带超时 + 网络层自动重试的 fetch 封装（2026-10-23 加）。
+// 仅当「请求根本没拿到 HTTP 响应」时才重试：连接被拒 / 超时 / 连接重置
+// （浏览器原生会 reject 并抛 "Failed to fetch"）——典型如部署重启时反代窗口。
+// 对拿到响应的（含 4xx/5xx 业务错误）一律不重试，交给上层按 status 处理，
+// 避免误重试 POST 等写操作。重试仅 1 次（共 2 次尝试），间隔 800ms，不猛打服务端。
+const _fetchWithRetry = (path, opt, attempt = 0) => {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 25000);
+  opt.signal = ctrl.signal;
+  return fetch(path, opt).catch(err => {
+    clearTimeout(timer);
+    if (attempt < 1) {
+      return new Promise(res => setTimeout(res, 800)).then(() => _fetchWithRetry(path, opt, attempt + 1));
+    }
+    throw err;
+  });
+};
+
 const API = (method, path, body) => {
   const opt = { method, headers: {} };
   if (token) opt.headers["Authorization"] = "Bearer " + token;
   if (body) { opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); }
-  return fetch(path, opt).then(r => {
+  return _fetchWithRetry(path, opt).then(r => {
     if (r.status === 401) { doLogout(); enterGuest(); throw new Error("登录已失效，请重新登录"); }
     if (r.status === 403) { throw new Error("无权限（需要管理员）"); }
     if (r.status === 204) return null;
@@ -38,7 +56,7 @@ const marketTag = m => (m && m !== "A")
 const guestApi = (method, path, body) => {
   const opt = { method, headers: {} };
   if (body) { opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); }
-  return fetch(path, opt).then(r => {
+  return _fetchWithRetry(path, opt).then(r => {
     if (r.status === 204) return null;
     if (!r.ok) {
       return r.text().then(t => {

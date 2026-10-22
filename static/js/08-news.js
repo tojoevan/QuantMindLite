@@ -526,6 +526,8 @@ async function newsOpenManage() {
         ${f.category ? `<span class="news-cat">${escapeHtml(f.category)}</span>` : ""}</td>
       <td class="muted nm-url" title="${escapeHtml(f.url)}">${escapeHtml(f.url)}</td>
       <td>${f.item_count}</td>
+      <td><input class="nm-retry" type="number" min="0" max="10" step="1"
+            value="${f.retries ?? 3}" data-fretry="${f.id}" title="抓取失败重试次数：0=不重试，大包源/不稳定源调高" /></td>
       <td>${f.enabled ? `<span class="nm-ok">启用</span>` : `<span class="muted">停用</span>`}</td>
       <td>${f.last_status === "error"
         ? `<span class="nm-badge bad" title="${escapeHtml(f.last_error)}">失败</span>`
@@ -543,7 +545,7 @@ async function newsOpenManage() {
     <h3>订阅管理 <span class="muted">增删源、启停、单独抓取；抓取经中继进行</span></h3>
     <div class="table-wrap">
       <table class="table nm-table">
-        <thead><tr><th>名称</th><th>Feed 地址</th><th>条目</th><th>状态</th><th>最近抓取</th><th>操作</th></tr></thead>
+        <thead><tr><th>名称</th><th>Feed 地址</th><th>条目</th><th>重试</th><th>状态</th><th>最近抓取</th><th>操作</th></tr></thead>
         <tbody>${rows}</tbody>
       </table>
     </div>
@@ -600,6 +602,17 @@ async function newsOpenManage() {
       } catch (e) { showToast("操作失败：" + e.message); }
       await newsReload(true);
       newsOpenManage();
+    };
+  });
+  box.querySelectorAll("[data-fretry]").forEach(inp => {
+    inp.onchange = async () => {
+      const id = inp.getAttribute("data-fretry");
+      const v = Math.max(0, Math.min(10, parseInt(inp.value, 10) || 0));
+      inp.value = v;
+      try {
+        await API("PATCH", `/api/news/feeds/${id}`, { retries: v });
+        showToast(`已设置该源重试 ${v} 次`);
+      } catch (e) { showToast("设置失败：" + e.message); newsOpenManage(); }
     };
   });
   box.querySelectorAll("[data-fdel]").forEach(b => {

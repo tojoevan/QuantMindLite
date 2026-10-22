@@ -1,5 +1,5 @@
 // 05-roundtable —— 圆桌讨论（多 AI 席位 · 自动/手动双通道）
-// ===== 圆桌讨论（多 AI 席位 · 双通道：自动席位配 Key 直调 LLM / 手动席位复制提示词外部咨询后回填） =====
+// ===== 圆桌讨论（多 AI 席位 · 单通道：各席位复制提示词外部咨询后手动粘贴回填） =====
 // 服务商清单的**唯一数据源在后端**（app.py → PROVIDER_DEFAULTS），由
 // GET /api/roundtable/settings 连同 base_url / model / 本机可达性一起下发。
 // 下表仅用于「后端数据尚未加载」时兜底渲染，字段与后端保持同名；
@@ -61,7 +61,6 @@ async function renderRoundtable() {
           <p class="rt-sub">多个 AI 席位基于今日大盘与你的持仓独立给出建议 · <span id="rt-date">加载中…</span></p>
         </div>
         <div class="rt-head-actions">
-          <button class="btn-mini" id="rt-generate-all">生成今日讨论</button>
           <button class="btn-mini ghost" id="rt-manage-toggle">席位管理</button>
           <button class="btn-mini ghost" id="rt-style-toggle">风格模板</button>
           <button class="btn-mini ghost" id="rt-settings-toggle">AI 设置</button>
@@ -152,7 +151,6 @@ async function renderRoundtable() {
         <div class="rt-seat-body" id="rt-review-body"><span class="muted">加载中…</span></div>
       </div>
     </div>`;
-  document.getElementById("rt-generate-all").onclick = () => rtGenerate(null);
   document.getElementById("rt-manage-toggle").onclick = () => {
     if (!rtState.admin) { showToast("仅管理员可管理席位"); return; }
     document.getElementById("rt-manage-panel").classList.toggle("hidden");
@@ -486,7 +484,6 @@ function rtRenderSeats() {
   wrap.innerHTML = "";
   seats.forEach(s => {
     const post = rtState.posts[s.id];
-    const isAuto = s.mode === "auto";     // 仅 auto 走后端直调 LLM；manual / mcp 均走手动通道
     const modeInfo = rtModeInfo(s.mode);  // 接入方式标注
     const isFolded = folded.has(String(s.id));
     const card = document.createElement("div");
@@ -502,14 +499,8 @@ function rtRenderSeats() {
     const rateBadge = (_stat && _stat.min_ok && _stat.rate != null)
       ? `<span class="rt-badge rate" title="近 ${_meta.review_days || 20} 天有效样本 ${_stat.hit}+${_stat.miss}，T+${_meta.horizon_active || _meta.horizon || 5} 机械判定素材质量（命中率）">素材质量 ${_stat.rate}%</span>`
       : "";
-    let actions = "";
-    if (isAuto) {
-      actions = `<button class="btn-mini" data-gen="${s.id}">${post ? "重新生成" : "生成"}</button>`;
-      if (!s.has_key) actions += `<span class="rt-inline-note">未配置 Key</span>`;
-    } else {
-      actions = `<button class="btn-mini" data-copy="${s.id}">复制提示词</button>`
-        + `<button class="btn-mini ghost" data-paste="${s.id}">粘贴反馈</button>`;
-    }
+    const actions = `<button class="btn-mini" data-copy="${s.id}">复制提示词</button>`
+      + `<button class="btn-mini ghost" data-paste="${s.id}">粘贴反馈</button>`;
     // 已同步 → 直达存档帖（能看到观点各次修订的完整历史，卡片只留最新一层）；
     // 未同步 → 给补建入口。命名刻意用「查看」而非「存档」：建档是保存时自动完成的，
     // 这里只是跳转 / 补救，叫「论坛存档」会让人误以为又要手动存一次。
@@ -552,7 +543,7 @@ function rtRenderSeats() {
         </div>
         <div class="rt-seat-actions">${actions}</div>
       </div>
-      <div class="rt-seat-body md-body ${post ? "" : "empty"}">${post ? mdRender(post.content) : "尚未生成：点击右上角按钮开始"}</div>
+      <div class="rt-seat-body md-body ${post ? "" : "empty"}">${post ? mdRender(post.content) : "尚未录入：在席位卡片上「复制提示词」外部咨询后「粘贴反馈」"}</div>
       ${meta ? `<div class="rt-seat-meta">${meta}</div>` : ""}`;
     wrap.appendChild(card);
     const caretBtn = card.querySelector(".rt-seat-caret");
@@ -568,7 +559,6 @@ function rtRenderSeats() {
   });
   wrap.querySelectorAll("[data-copy]").forEach(b => b.onclick = () => rtCopyPrompt(parseInt(b.getAttribute("data-copy"), 10)));
   wrap.querySelectorAll("[data-paste]").forEach(b => b.onclick = () => rtOpenPaste(parseInt(b.getAttribute("data-paste"), 10)));
-  wrap.querySelectorAll("[data-gen]").forEach(b => b.onclick = () => rtGenerate([parseInt(b.getAttribute("data-gen"), 10)]));
   wrap.querySelectorAll("[data-thread]").forEach(b => b.onclick = () => rtOpenForumThread(parseInt(b.getAttribute("data-thread"), 10)));
   wrap.querySelectorAll("[data-archive]").forEach(b => b.onclick = () => rtArchiveSeat(parseInt(b.getAttribute("data-archive"), 10)));
 }
@@ -600,7 +590,7 @@ function rtRenderAnalysis() {
 }
 
 async function rtAnalyze() {
-  // 防误触：分析要调用 LLM（产生费用），与「生成今日讨论」同一约定。
+  // 防误触：分析要调用 LLM（产生费用），与「观点复盘」同一约定（均需管理员手动触发）。
   if (!confirm("确认汇总分析当日全部 AI 席位观点？\n将调用配置的 LLM（默认 DeepSeek）生成交叉分析。")) return;
   const btn = document.getElementById("rt-analyze-run");
   if (btn) { btn.disabled = true; btn.textContent = "分析中…"; }
@@ -947,46 +937,6 @@ function rtShowTextModal(title, text, hint, editable, onSave) {
 }
 
 // ---- 自动通道：调用 LLM 生成 ----
-async function rtGenerate(seatIds) {
-  // 防误触：生成会调用 LLM（产生费用）并同步到论坛存档。
-  if (seatIds && seatIds.length === 1) {
-    const seat = (rtState.seats || []).find(s => s.id === seatIds[0]);
-    const name = seat ? seat.name : "该席位";
-    if (!confirm(`确认为「${name}」生成观点？\n将调用 LLM 生成内容并同步到论坛存档。`)) return;
-  } else {
-    if (!confirm("确认生成今日讨论？\n将为全部自动席位调用 LLM 生成观点，并同步到论坛存档。")) return;
-  }
-  // 折叠状态下卡片头部的「生成」按钮仍可点，但结果会藏在折叠区里 —— 先把要生成的席位展开。
-  // 「生成今日讨论」传 null（全部），刻意不展开：那是用户自己选择只看概览，状态徽标已足够提示。
-  if (seatIds && seatIds.length) seatIds.forEach(id => rtFoldSeat(id, false));
-  const btnAll = document.getElementById("rt-generate-all");
-  const targetBtn = seatIds && seatIds.length === 1
-    ? document.querySelector(`[data-gen="${seatIds[0]}"]`) : null;
-  const btn = targetBtn || btnAll;
-  const btnLabel = btn ? btn.textContent : "";
-  if (btn) { btn.disabled = true; btn.textContent = "生成中…"; }
-  try {
-    const r = await API("POST", "/api/roundtable/generate", seatIds ? { seat_ids: seatIds } : {});
-    const results = r.results || [];
-    if (!results.length) {
-      showToast(r.message || "没有可自动生成的席位（需将接入方式设为「LLM Key 自动」并配置 Key）");
-    } else {
-      const okCount = results.filter(x => x.ok).length;
-      const fails = results.filter(x => !x.ok);
-      const noArch = results.filter(x => x.ok && !x.thread_id).length;   // 生成了但存档没建成
-      if (okCount && !fails.length && !noArch) showToast(`已生成 ${okCount} 条观点，并同步到论坛存档`);
-      else if (okCount && !fails.length) showToast(`已生成 ${okCount} 条观点，其中 ${noArch} 条论坛存档未同步（可在卡片上「补建存档」）`);
-      else if (okCount) showToast(`生成 ${okCount} 条（其中 ${noArch} 条未同步论坛），失败 ${fails.length} 条：${fails[0].error || ""}`);
-      else showToast("生成失败：" + (fails[0] ? fails[0].error : "未知错误"));
-    }
-    await rtRefreshPosts();
-  } catch (e) {
-    showToast("生成失败：" + e.message);
-  } finally {
-    if (btn) { btn.disabled = false; btn.textContent = btnLabel; }
-  }
-}
-
 // ---- 席位管理 ----
 function rtRenderManage() {
   const body = document.getElementById("rt-manage-body");

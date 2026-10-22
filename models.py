@@ -209,11 +209,6 @@ class RoundtableSettingsIn(BaseModel):
     delete: bool = False             # True = 删除该提供方的全部配置（仅自定义提供方，内置项拒绝）
 
 
-class RoundtableGenerateReq(BaseModel):
-    date: Optional[str] = None
-    seat_ids: Optional[list[int]] = None   # 缺省全部可自动生成的席位
-
-
 class RoundtableReviewReq(BaseModel):
     """手动触发观点复盘：date 指定单日；days 指定补批回溯天数；都不给则跑每日（昨日+近窗补算）。"""
     date: Optional[str] = None
@@ -299,6 +294,7 @@ class NewsFeedCreate(BaseModel):
     title: str = ""
     category: str = ""
     backup_urls: str = ""
+    retries: int = 3                      # 抓取失败重试次数（覆盖库默认 3）
 
 
 class NewsOpmlIn(BaseModel):
@@ -318,6 +314,7 @@ class NewsFeedUpdate(BaseModel):
     enabled: Optional[int] = None
     sort: Optional[int] = None
     backup_urls: Optional[str] = None
+    retries: Optional[int] = None         # 抓取失败重试次数（0 = 不重试）
 
 
 class NewsFeedOut(BaseModel):
@@ -325,6 +322,7 @@ class NewsFeedOut(BaseModel):
     title: str = ""
     url: str = ""
     backup_urls: str = ""
+    retries: int = 3                    # 抓取失败重试次数
     site_url: str = ""
     category: str = ""
     enabled: int = 1

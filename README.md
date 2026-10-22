@@ -231,10 +231,9 @@ uvicorn app:app --host 0.0.0.0 --port 8090 --reload
 | GET / POST | `/api/roundtable/posts` | 当日各席位观点 / **手动粘贴回填**（覆盖当日该席位观点） |
 | GET | `/api/roundtable/settings` | 管理员：LLM 服务商配置状态（含 `group` 分组、`reachable` 本机可达性） |
 | PUT | `/api/roundtable/settings` | 管理员：保存某服务商配置。`api_key: ""` = 清 Key；`delete: true` = 删自定义服务商（内置项拒绝） |
-| POST | `/api/roundtable/generate` | 管理员：对 `mode=auto` 的席位并发调 LLM 生成今日观点 |
 | POST | `/api/roundtable/archive` | 管理员：**补建**某席位某日观点的论坛存档（`{seat_id, date?}`），幂等、可重复调 |
 | GET | `/api/roundtable/review/stats` | **观点复盘面板数据**（G3，登录可读）：席位命中率 / 趋势 / 引用资讯信息量 / 样本明细。判定全部机械（方向 × 真实收益），LLM 只做「文本 → 结构化」抽取 |
-| POST | `/api/roundtable/review` | 管理员：**手动触发复盘**。`{date}` 复盘单日 / `{days}` 补批历史 / 都不给则跑每日（昨日 + 近窗补算）。抽取复用资讯 AI 的 LLM 配置 |
+| POST | `/api/roundtable/review` | 管理员：**手动触发复盘**。`{date}` 复盘单日 / `{days}` 补批历史 / 都不给则跑每日（昨日 + 近窗补算）。抽取复用资讯 AI 的 LLM 配置。**（原每日 22:10 定时任务已取消，现仅管理员手动触发）** |
 
 > **风格模板（2026-10-17 起）**：席位的「人格 / 风格提示词」拆成了**独立管理项**，
 > 在圆桌页头与「席位管理」「AI 设置」并列，有一个自己的「风格模板」面板。规则：
@@ -248,13 +247,13 @@ uvicorn app:app --host 0.0.0.0 --port 8090 --reload
 > - **自定义分支**：`style_id` 为空时用席位自身的 `persona`（历史数据与「不套用模板」的席位）。
 >   席位的 `persona` 字段保留不清空 —— 切回自定义时原文还在。
 > - **生效值的解析只有一处**：`app._resolve_persona(seat, db)`。任何拼提示词的地方都必须走它
->   （手动通道 `GET /api/roundtable/prompt`、自动通道 `POST /api/roundtable/generate` 共用），
+>   （由各通道共用 `GET /api/roundtable/prompt` 解析），
 >   **不要直接读 `seat.persona`**，否则模板对这个通道就不生效了。
 > - **删除保护**：内置模板不能删；仍被席位引用的模板不能删（提示还有几个席位在用），
 >   避免席位静默退化成空风格。
 
 > **观点 → 论坛存档（2026-10-17 起）**：圆桌的两个写入口（`POST /api/roundtable/posts`
-> 手动粘贴、`POST /api/roundtable/generate` 自动生成）在保存观点后，会**自动**把这条观点
+> 手动粘贴）在保存观点后，会**自动**把这条观点
 > 同步成一条论坛存档帖，方便后期回看历史信息。规则：
 >
 > - 每个「**席位 × 日期**」固定一个主题帖，标题 `【圆桌】YYYY-MM-DD · 席位名`，
@@ -287,12 +286,11 @@ uvicorn app:app --host 0.0.0.0 --port 8090 --reload
 > 面板标题另有「全部折叠 / 全部展开」。
 >
 > - **折叠后只留标题行**：AI 名称、接入方式、AI 角色、`已生成 / 待生成` 状态徽标、以及该卡的操作按钮
->   （复制提示词 / 粘贴反馈 / 生成 / 查看存档 · 补建存档）全部保留 —— 折叠的作用是「一次扫完所有席位的状态」，
+>   （复制提示词 / 粘贴反馈 / 查看存档 · 补建存档）全部保留 —— 折叠的作用是「一次扫完所有席位的状态」，
 >   而不是把它们藏起来。正文与「更新于…」元信息才收起。
 > - **状态按席位 id 记在 `localStorage.qw_rt_folded`**，不用下标：生成后刷新、改名后刷新都会重渲染卡片，
 >   状态只放 DOM 的话每次都会被重置回全部展开。换设备/清缓存后回到默认的「全部展开」。
-> - **点折叠卡上的「生成」会自动把它展开**：否则点完看不到任何结果，像个哑按钮。
->   「生成今日讨论」（全部席位）刻意不展开 —— 那是用户主动选择只看概览，状态徽标已经能反映结果。
+> - **点折叠卡上的「粘贴反馈」会自动把它展开**：否则点完看不到任何结果，像个哑按钮。
 > - 箭头是 CSS 三角（不是 `▸`/`▾` 字形），不受字体回退影响，任何 DPI 都清晰，并随主题色走。
 
 **周期结算帖（日 / 周 / 月 / 季 / 半年 / 年）**
@@ -505,7 +503,6 @@ bash deploy.sh rollback [TS]         # 回退到指定备份（默认最近一�
 | `20 13 * * *` | `/opt/quant-web/.venv/bin/python /opt/quant-web/scripts/news_digest.py` | **每日 21:20**（北京时间）发布「市场概要」帖到论坛（昨日复盘 / 今日大事 / 数据看点 / 持仓影响 / 明日关注）。必须晚于评分任务；两者共用 `/tmp/quant-news.lock` 串行，并错开 21:30 的基金补数。日志 `/var/log/quant-news-digest.log`。 |
 | `0 4 * * *` / `30 12 * * *` | `/opt/quant-web/.venv/bin/python /opt/quant-web/scripts/news_fetch.py` | **每日 12:00 / 20:30**（北京时间）定时抓取订阅源入库（早晚各一次）。晚间档早于 20:50 评分 20 分钟、错开 21:30 基金补数；不调 LLM 无峰谷问题。抓取原先只能靠管理员开页面点「立即抓取」——资讯→Agent 注入链路要无人值守运转就不能依赖人工。与评分/概要共用 `/tmp/quant-news.lock`。日志 `/var/log/quant-news-fetch.log`。 |
 | `0 12 * * *` | `/opt/quant-web/scripts/db_backup.sh` | 线上库热备（`sqlite3 .backup` + `integrity_check`）。日志 `/var/log/quant-db-backup.log`。 |
-| `10 14 * * *` | `/opt/quant-web/.venv/bin/python /opt/quant-web/scripts/rt_review.py` | **每日 22:10**（北京时间）观点复盘（G3）：复盘昨日观点（LLM 抽取「标的+方向」→ 机械比对真实行情判 T+1/T+5）+ 补算近 5 个交易日未满窗记录。抽取用资讯 AI 的 LLM 配置（`news_llm_conf`），判定机械、不依赖模型自评。日志 `/var/log/quant-rt-review.log`。 |
 
 > **观点复盘（G3，2026-10-17 起）** —— 圆桌「建议 → 结果」的最后一环，闭环资讯侧的命中率：
 >

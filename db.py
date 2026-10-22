@@ -277,6 +277,7 @@ class NewsFeed(Base):
     title = Column(String(200), default="")             # 源名称（抓取后由 feed 自报覆盖）
     url = Column(String(600), nullable=False)           # Feed URL（唯一）
     backup_urls = Column(Text, default="")               # 备用 URL（逗号分隔，多实例容灾；主 URL 失败时依次尝试）
+    retries = Column(Integer, default=3)                 # 抓取失败重试次数（对该源的全部候选 URL 各重试这么多次）；大包源/不稳定源调高
     site_url = Column(String(600), default="")          # 站点主页
     category = Column(String(32), default="")           # 人工分类：AI 动态 / 科技 / 政策 …
     enabled = Column(Integer, default=1)                # 0 / 1
