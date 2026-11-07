@@ -3,7 +3,8 @@
 import os
 from datetime import datetime
 from sqlalchemy import (
-    create_engine, Column, Integer, String, Float, Text, ForeignKey, DateTime, UniqueConstraint
+    create_engine, Column, Integer, String, Float, Text, ForeignKey, DateTime,
+    UniqueConstraint, event,
 )
 from sqlalchemy.orm import declarative_base, sessionmaker
 
@@ -14,6 +15,37 @@ DB_PATH = os.environ.get("QUANTWEB_DB") or os.path.join(BASE_DIR, "quantweb.db")
 engine = create_engine(
     f"sqlite:///{DB_PATH}", connect_args={"check_same_thread": False}
 )
+
+_pragma_warned = False
+
+
+@event.listens_for(engine, "connect")
+def _sqlite_pragmas(dbapi_conn, _record):
+    """建连时统一设 PRAGMA（busy_timeout 是连接级的，必须每条连接设）。
+
+    - journal_mode=WAL：默认 delete 模式下写事务会连读都挡住——22:00 结算脚本整段
+      重写 market_prices 期间，页面请求几秒后就撞锁 500。WAL 让读写互不阻塞，
+      这是偶发 500 的根因修复。journal_mode 是写进库文件的持久设置，成功一次即可，
+      但每次执行无害。
+    - busy_timeout=15000：撞锁时排队 15s 而不是 5s 后直接报错。
+    - synchronous=NORMAL：WAL 下的推荐值，断电只丢最后若干事务，不损库。
+
+    任何一条失败都不能阻断建连（只读库 / 旧版 SQLite / 别的进程正持锁时可能失败）；
+    journal_mode 一旦成功过就已持久化，下次连接自动生效。
+    """
+    global _pragma_warned
+    cur = dbapi_conn.cursor()
+    try:
+        cur.execute("PRAGMA journal_mode=WAL")
+        cur.execute("PRAGMA busy_timeout=15000")
+        cur.execute("PRAGMA synchronous=NORMAL")
+    except Exception as e:                      # noqa: BLE001 —— 不能让 PRAGMA 阻断业务
+        if not _pragma_warned:
+            _pragma_warned = True
+            print(f"[db] SQLite PRAGMA 设置失败（不影响启动）：{e}")
+    finally:
+        cur.close()
+
 SessionLocal = sessionmaker(bind=engine, autoflush=False)
 Base = declarative_base()
 
@@ -73,6 +105,10 @@ class Feedback(Base):
     qty = Column(Float, default=0.0)
     note = Column(Text, default="")
     realized_pnl = Column(Float, default=0.0)           # 该笔卖出实现的盈亏
+    # 提交时间（区别于 date：date 是用户回填的「操作发生日」，可填过去日期）。
+    # 用途：主事页判断「上一期建期之后是否真的发生过调仓」（见 chief._trades_since）。
+    # 存量行补列时为 NULL，无法判定提交时间，故判定时回退用 date 兜底。
+    created_at = Column(DateTime, default=datetime.utcnow)
 
 
 class User(Base):
@@ -306,7 +342,7 @@ class NewsItem(Base):
     source_name = Column(String(200), default="")       # 从 author 括号中提取的原始来源名
     category = Column(String(64), default="")           # 条目自带分类（如 论文 / AI 产品）
     summary = Column(Text, default="")                  # 去 HTML 的纯文本摘要
-    content = Column(Text, default="")                  # 原始 HTML（留档）
+    content = Column(Text, default="")                  # 已停写（2026-11-08 起恒为空串，仅保留列）
     published_at = Column(DateTime, nullable=True, index=True)  # 发布时间（UTC naive）
     fetched_at = Column(DateTime, default=datetime.utcnow)
     star = Column(Integer, default=0)                   # 收藏：0 / 1（站点级，单用户为主）
@@ -435,6 +471,10 @@ class ChiefSession(Base):
     status = Column(String(16), default="inspect")
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    # 建期那一刻的持仓指纹（{code: shares} 排序 JSON）。两期指纹一比就知道「上期到本期
+    # 有没有调仓」，从而决定第①步（审视仓位与纪律）是沿用还是重做。
+    # 只存指纹（代码+股数），不存市值——市值天天波动，会误判成「调仓」。
+    holdings_json = Column(Text, default="")
 
 
 class ChiefTurn(Base):
@@ -478,6 +518,48 @@ class ChiefAction(Base):
     executed_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class ChiefForumLink(Base):
+    """主事阶段输出 → 论坛主题帖的锚点（一期一轮固定一个主题帖）。
+
+    存在理由：同一轮的反馈会被反复保存（改提示词重试、修订反馈），
+    (session_id, role) 唯一约束保证「一期一轮一帖」——内容有变时在帖内
+    追加一层跟帖（保留修订过程），内容没变不写，论坛不会被重复保存刷满。
+    与 settle_reports 同一模式（锚点表 + 唯一约束），不依赖论坛帖本身存活：
+    原帖被用户删掉 → 视为首次，重建并改写 thread_id。
+
+    role ∈ {inspect, ruleinspect, draft, review, final}（与 chief_turns.role 同域）。
+    """
+    __tablename__ = "chief_forum_links"
+    __table_args__ = (UniqueConstraint("session_id", "role",
+                                       name="uq_chief_forum_session_role"),)
+    id = Column(Integer, primary_key=True)
+    session_id = Column(Integer, nullable=False, index=True)
+    role = Column(String(16), nullable=False)
+    thread_id = Column(Integer, nullable=True)      # 对应论坛主题帖（forum_threads.id）
+    updates = Column(Integer, default=0)            # 已写入层数（含首帖）
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class WatchlistItem(Base):
+    """自选关注列表（与持仓 projects 解耦的轻量关注表）。
+
+    仅记录用户想跟随的标的代码/名称/市场/备注，不做行情与持仓计算；
+    需要完整行情/图表时由前端「转为持仓标的」复用 /api/projects 创建 project。
+    (owner_id, code) 唯一，避免同一用户重复关注同一代码。
+    """
+    __tablename__ = "watchlist_items"
+    __table_args__ = (UniqueConstraint("owner_id", "code", name="uq_watchlist_owner_code"),)
+    id = Column(Integer, primary_key=True)
+    owner_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    code = Column(String(32), nullable=False, default="")
+    name = Column(String(128), nullable=False, default="")
+    market = Column(String(16), default="A")
+    note = Column(Text, default="")
+    strategy_type = Column(String(32), default="momentum")  # 自选标的默认策略（详情页保存，用于预览建议）
+    created_at = Column(DateTime, default=datetime.utcnow)
 
 
 Base.metadata.create_all(engine)
@@ -559,6 +641,34 @@ for _cname, _ddl in _for_add_fp.items():
             _conn.execute(text(_ddl))
             _conn.commit()
 
+# watchlist_items 补列（strategy_type：自选标的默认策略，详情页保存用于预览建议）
+_cols_wl = [c["name"] for c in _insp.get_columns("watchlist_items")]
+_for_add_wl = {
+    "strategy_type": "ALTER TABLE watchlist_items ADD COLUMN strategy_type VARCHAR(32) DEFAULT 'momentum'",
+}
+for _cname, _ddl in _for_add_wl.items():
+    if _cname not in _cols_wl:
+        with engine.connect() as _conn:
+            _conn.execute(text(_ddl))
+            _conn.commit()
+
+# chief_sessions 补列（holdings_json：建期时的持仓指纹，供第①步「是否需重做」判断）。
+# 存量期一律为空 → 无法比对，按「不沿用、不强标」处理（见 chief._positions_unchanged）。
+_cs_cols = [c["name"] for c in _insp.get_columns("chief_sessions")]
+if "holdings_json" not in _cs_cols:
+    with engine.connect() as _conn:
+        _conn.execute(text("ALTER TABLE chief_sessions ADD COLUMN holdings_json TEXT DEFAULT ''"))
+        _conn.commit()
+
+# feedbacks 补列（created_at：提交时间，用于判断「上一期建期之后有没有调仓」）。
+# 注意 DDL **不带 DEFAULT**：存量 22 条没有真实提交时间，留 NULL 才能走 date 兜底；
+# 若给 DEFAULT CURRENT_TIMESTAMP，存量行会被一律填成「此刻」，导致误判成「刚调过仓」。
+_fb_cols = [c["name"] for c in _insp.get_columns("feedbacks")]
+if "created_at" not in _fb_cols:
+    with engine.connect() as _conn:
+        _conn.execute(text("ALTER TABLE feedbacks ADD COLUMN created_at DATETIME"))
+        _conn.commit()
+
 
 # ---- 迁移：早期 daily_reports（只有日粒度）→ settle_reports(period='day') ----
 # 为什么必须搬：settle_reports 是「同周期只认一个帖」的唯一依据，不搬的话
@@ -591,6 +701,28 @@ try:
     _MIGRATED_DAILY = _migrate_daily_reports()
 except Exception:            # 迁移失败不阻断启动：settle_reports 缺记录只会导致同一天多帖，不会丢数据
     _MIGRATED_DAILY = 0
+
+
+# ---- 索引（幂等）：外键列此前没有索引，详情/图表/共识统计都靠全表扫 ----
+# 现状库约 53MB，收益还不算大，但会随反馈/行情/论坛记录增长放大，而建索引是一次性成本。
+# CREATE INDEX IF NOT EXISTS：重复启动无副作用；个别失败（老库缺表）不阻断启动——
+# 索引缺失只影响性能，不影响正确性。
+for _idx_sql in (
+    "CREATE INDEX IF NOT EXISTS idx_feedbacks_project ON feedbacks(project_id)",
+    "CREATE INDEX IF NOT EXISTS idx_predictions_project ON predictions(project_id)",
+    # market_prices 不用加：已有 UNIQUE INDEX idx_mp_proj_date(project_id, date)，
+    # 唯一索引同样能加速 project_id 前缀查询，再加一条纯属冗余（徒增写放大）。
+    "CREATE INDEX IF NOT EXISTS idx_forum_posts_thread ON forum_posts(thread_id)",
+    "CREATE INDEX IF NOT EXISTS idx_roundtable_posts_date ON roundtable_posts(date)",
+    # chief_turns / chief_actions / chief_sessions / chief_goals 的 session/owner 索引
+    # 由模型上的 index=True 生成（ix_*），这里不要再建一份。
+):
+    try:
+        with engine.connect() as _conn:
+            _conn.execute(text(_idx_sql))
+            _conn.commit()
+    except Exception:
+        pass
 
 
 def get_db():
