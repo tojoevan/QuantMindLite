@@ -523,6 +523,36 @@ bash deploy.sh rollback [TS]         # 回退到指定备份（默认最近一�
 > **场内品种（股票 / 场内基金 / 债券）没有定时任务**，只在打开项目页时自动拉取一次（限频每日一次）。
 > 这是已知留白：无人访问则不会更新，且失败无告警。
 
+### 运行状态巡检与推送（`scripts/ops_check.py`）
+
+| 时间 | 任务 | 说明 |
+| --- | --- | --- |
+| `25 * * * *` | `cd /opt/quant-web && .venv/bin/python scripts/ops_check.py` | 每小时巡检一次：8 个定时任务「最近产出时间」是否超期 + 库体积/今日资讯/待判复盘等指标。**有异常才推**到 ntfy；正常时只写日志。日志 `/var/log/quant-ops.log`。 |
+
+判定逻辑集中在 `ops.py`（三档 `ok/warn/error`，阈值按各任务排期为周末留宽），**页面上看到的与推送给你的
+是同一份计算**：关于页「运行状态」卡片、顶栏健康度徽标（仅管理员）、`GET /api/ops/status`、本脚本全部复用
+它，不会出现「页面正常、推送说异常」。
+
+推送配置 `/etc/quant-web-ops.json`（`600 root`，**不入库**）：
+
+```json
+{
+  "ntfy_url": "https://ntfy.oahubs.com",
+  "ntfy_topic": "quant-web",
+  "ntfy_token": "tk_xxx",            // ntfy 的发布令牌；未配置则匿名发布会被 deny-all 拒
+  "relay_url": "https://relay.kapibala.icu",
+  "relay_key": "xxx"                  // 也可留空，自动复用 settings 里的 news.relay_key
+}
+```
+
+> ⚠️ **为什么必须走中继**：本机只有 IPv6 出站，`ntfy.oahubs.com` 只有 A 记录，直连必挂。
+> 实际请求是 `POST {relay_url}/post?url={ntfy_url}/`，ntfy 的「JSON 发布」接口接受
+> `{"topic","title","message","priority","tags"}`；中继只透传 `Authorization` / `Content-Type`，
+> 因此 token 换成 Bearer 头即可，无需在 ntfy 侧放开匿名写。
+>
+> 节流：状态文件 `/var/lib/quant-web/ops_state.json` 记「异常指纹 + 上次推送时间」，同一批异常 6 小时内
+> 只推一次，出现新异常立即推。排查用 `--dry-run`（只打印不推）、`--json`（原始状态）、`--force`（忽略节流）。
+
 ### nginx 反向代理（服务默认仅监听 127.0.0.1:8090）
 
 ```nginx
