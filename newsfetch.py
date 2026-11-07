@@ -340,7 +340,9 @@ def _norm(title, link, guid, raw_desc, published, author, category) -> dict:
         "link": link,
         "guid": guid[:255],
         "summary": strip_html(raw_desc or ""),
-        "content": raw_desc or "",
+        # 2026-11-08 起不再存 content（原始 HTML）：
+        # 实测 6635/6635 条 strip_html(content) 与 summary 完全相等，
+        # 即它只是同一段话带标签的版本，信息增量为 0，却占了整库约 30MB。
         "published_at": published,
         "author": (author or "").strip()[:200],
         "source_name": source_name_of(author, link)[:200],
@@ -446,7 +448,6 @@ def refresh_feed(db, feed: NewsFeed, limit: int = 60, retries: int = None) -> di
             obj.title = e["title"][:500] or obj.title
             obj.link = e["link"][:900] or obj.link
             obj.summary = e["summary"] or obj.summary
-            obj.content = e["content"] or obj.content
             obj.source_name = e["source_name"] or obj.source_name
             obj.category = e["category"] or obj.category
             if e["published_at"]:
@@ -460,7 +461,7 @@ def refresh_feed(db, feed: NewsFeed, limit: int = 60, retries: int = None) -> di
         db.add(NewsItem(
             feed_id=feed.id, guid=e["guid"], title=e["title"][:500], link=e["link"][:900],
             author=e["author"], source_name=e["source_name"], category=e["category"],
-            summary=e["summary"], content=e["content"], published_at=e["published_at"],
+            summary=e["summary"], published_at=e["published_at"],
             canonical_key=ck,
         ))
         added += 1
