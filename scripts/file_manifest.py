@@ -13,12 +13,21 @@ import hashlib
 import os
 import sys
 
-SKIP_DIRS = {".venv", "__pycache__", ".git", "node_modules"}
-SKIP_NAMES = {"quantweb.db", ".DS_Store", "Thumbs.db"}
+# ⚠️ 这里的排除规则必须与 deploy.sh 中 tar_sync 的排除参数保持一致：
+#   - 只在 manifest 排除、tar 不排除 → 文件会被同步，但 diff 清单看不见（漏报，更危险）
+#   - 只在 tar 排除、manifest 不排除 → 清单显示「待同步」但实际不传（噪音，容易误判）
+SKIP_DIRS = {".venv", "__pycache__", ".git", "node_modules",
+             # 以下两项 tar_sync 也不传：本地 Agent 记忆目录 + 设计文档
+             ".workbuddy", "docs"}
+SKIP_NAMES = {".DS_Store", "Thumbs.db"}
 
 
 def should_skip(name: str) -> bool:
     if name in SKIP_NAMES:
+        return True
+    # 数据库本体及其 -wal / -shm 一并跳过：WAL 是主库的一部分，
+    # 把本地 WAL 同步到线上运行中的库会直接损坏数据。
+    if name.startswith("quantweb.db"):
         return True
     if name.startswith("._") or name.endswith(".pyc"):
         return True

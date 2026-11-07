@@ -41,7 +41,11 @@ fi
 VPS="$VPS_USER@$VPS_HOST"
 # rsync 的 remote 目标必须用方括号包住 IPv6，否则冒号会被当成 host/path 分隔符
 RSYNC_TARGET="$VPS_USER@[$VPS_HOST]"
-SSH_OPTS="-6 -o StrictHostKeyChecking=no -o ConnectTimeout=10"
+# 默认直连（-6 强制 IPv6）。若本机到该机 IPv6 中断（2026-11-08 实测过一次
+# 「本机 100% 丢包、境外跳板 0% 丢包」），可用环境变量临时改走跳板，不要去改默认值：
+#   DEPLOY_SSH_OPTS="-o ProxyJump=root@<跳板> -o ConnectTimeout=10" bash deploy.sh deploy
+# 注意此时不要带 -6：跳板地址字面量是 IPv4，-6 会强制它按 IPv6 解析而连不上。
+SSH_OPTS="${DEPLOY_SSH_OPTS:--6 -o StrictHostKeyChecking=no -o ConnectTimeout=10}"
 REMOTE_DIR="/opt/quant-web"                # 远端运行目录
 RELEASE_ROOT="/opt/quant-web-releases"     # 远端备份根目录
 SERVICE="quant-web"                        # systemd 服务名
@@ -75,11 +79,17 @@ pick_python() {
 # 写 user@[2404:...]:/path 会被按冒号错误切分，导致同步静默失败。
 tar_sync() {
   local src_dir="$1" remote_sub="$2"; shift 2
-  local args=""
+  # 用数组传 --exclude，避免 "$args" 裸展开时被 shell 做 glob 与词分割：
+  # 排除模式里的通配符（如 quantweb.db*）若被当前工作区的同名文件提前展开，
+  # 会退化成精确匹配，导致 quantweb.db-wal / -shm 逃过排除被同步到线上。
+  # 注意：macOS 自带 bash 3.2，空数组用 "${args[@]}" 展开在 set -u 下会报
+  # "unbound variable"（db-backup 同步 scripts/ 时就没有排除项）。
+  # 因此把固定参数一起放进 targs，保证它永远非空。
+  local -a targs=("--no-xattrs")
   local p
-  for p in "$@"; do args="$args --exclude $p"; done
+  for p in "$@"; do targs+=("--exclude" "$p"); done
   # COPYFILE_DISABLE=1 + --no-xattrs：避免 macOS 写入 ._ AppleDouble 与 xattr 扩展头
-  COPYFILE_DISABLE=1 tar -C "$src_dir" --no-xattrs $args -cf - . \
+  COPYFILE_DISABLE=1 tar -C "$src_dir" "${targs[@]}" -cf - . \
     | ssh $SSH_OPTS "$VPS" "mkdir -p ${REMOTE_DIR}/${remote_sub} && tar -xf - -C ${REMOTE_DIR}/${remote_sub}"
 }
 
@@ -336,7 +346,11 @@ cmd_deploy() {
   echo
   step "同步源码到 $REMOTE_DIR"
   # 排除 .workbuddy：那是本地 Agent 记忆目录（含项目结构与内部路径），不该随代码上生产
-  tar_sync "$LOCAL_DIR" "." '.venv' 'quantweb.db' '__pycache__' '*.pyc' '.DS_Store' '._*' '.git' 'docs' '.workbuddy' \
+  # 排除 quantweb.db*：不只是库本体，还必须含 -wal / -shm。WAL 与主库是一体的事务日志，
+  # 把本地 -wal 覆盖到线上运行中的库上会直接损坏数据。
+  # 注意：这里的排除列表必须与 scripts/file_manifest.py 的 SKIP_DIRS / should_skip 保持一致，
+  # 否则 diff 清单会显示「待同步」但实际不传输（或反之），排查时极其误导。
+  tar_sync "$LOCAL_DIR" "." '.venv' 'quantweb.db*' '__pycache__' '*.pyc' '.DS_Store' '._*' '.git' 'docs' '.workbuddy' \
     || die "同步失败"
   info "同步完成（共 ${DIFF_COUNT:-0} 处差异文件）"
 
