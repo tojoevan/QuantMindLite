@@ -174,7 +174,7 @@ async function renderOpsStatus() {
           <td><span class="ops-dot ${dotCls[c.status] || ""}"></span>${escapeHtml(c.label)}</td>
           <td class="ops-muted">${escapeHtml(c.schedule)}</td>
           <td>${escapeHtml(c.latest || "—")}</td>
-          <td class="${c.status === "ok" ? "ops-muted" : "ops-bad"}">${escapeHtml(c.age_text)}</td>
+          <td class="${c.status === "ok" ? "ops-muted" : "ops-bad"}">${escapeHtml(c.source === "heartbeat" ? "执行 " + c.age_text : c.age_text)}</td>
           <td class="ops-muted ops-note">${escapeHtml(c.note || "")}</td>
         </tr>`).join("");
   const m = st.metrics || {};
@@ -196,7 +196,7 @@ async function renderOpsStatus() {
         <span>待判复盘 <b>${m.rt_pending}</b></span>
         <span>机器运行 <b>${m.uptime_hours}</b> h</span>
       </div>
-      <p class="ops-muted ops-hint">判定口径：超期未到 2 倍为「超期」，超过 2 倍或从未产出为「异常」。阈值已为周末/节假日留宽限。</p>
+      <p class="ops-muted ops-hint">判定口径：超期未到 2 倍为「超期」，超过 2 倍或从未产出为「异常」。阈值已为周末/节假日留宽限。标「执行」的项按任务心跳判定——任务跑过、只是上游没新数据时仍算正常，此时「最近产出」会停在旧日期。</p>
     </div>`;
 }
 // 页级导航（圆桌/论坛/交易/设置/关于）已统一收口到 06-pages.js 的 bindNav()；
