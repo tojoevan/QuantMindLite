@@ -61,13 +61,20 @@ function doLogout() {
   localStorage.removeItem("qw_user");
 }
 
+// 身份胶囊：头像（邮箱首字母）+ 用户名 + 角色徽章 + 退出。
+// 三段原本是裸文字并排（用户名、管理员、退出挤在一起、无边界），现在收进一个胶囊里，
+// 与左侧的导航/工具两组明确分开；头像用邮箱首字母，窄屏隐藏用户名时也还能认出是谁。
 function renderUserChip() {
   const chip = document.getElementById("user-chip");
   if (!me) { chip.classList.add("hidden"); return; }
   chip.classList.remove("hidden");
-  chip.innerHTML = `<span class="uc-email">${escapeHtml((me.email || "").split("@")[0] || me.email)}</span>`
+  const account = (me.email || "").split("@")[0] || me.email || "";
+  const initial = (account || "?").slice(0, 1).toUpperCase();
+  chip.innerHTML = `<span class="uc-avatar" aria-hidden="true">${escapeHtml(initial)}</span>`
+    + `<span class="uc-name" title="${escapeHtml(me.email || "")}">${escapeHtml(account)}</span>`
     + (me.is_admin ? `<span class="uc-badge">管理员</span>` : ``)
-    + `<button id="btn-logout" class="btn-mini ghost">退出</button>`;
+    + `<span class="uc-div" aria-hidden="true"></span>`
+    + `<button id="btn-logout" class="uc-out" type="button" title="退出登录">退出</button>`;
   document.getElementById("btn-logout").onclick = () => { doLogout(); enterGuest(); };
 }
 

@@ -270,26 +270,53 @@ th { color: var(--muted); font-weight: 600; }
 }
 .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
-/* 顶栏右侧操作区：关于 / 用户管理 / 主题切换 */
-.top-actions { display: flex; align-items: center; gap: 4px; margin-left: auto; }
+/* ===== 顶栏右侧操作区 =====
+   分三组：导航 / 工具（运行状态 + 主题）/ 身份（用户胶囊），组间一条竖线，控件统一 34px 高。
+   改造前是「导航链接 30px + 徽标 36px + 主题钮 36px + 用户区 32px」四种尺寸混排，
+   用户名、角色、退出三个裸文字又直接相邻、无边界，视觉上是一团。 */
+.top-actions { display: flex; align-items: center; gap: 10px; margin-left: auto; min-width: 0; }
+
+.ta-nav {
+  display: flex; align-items: center; gap: 2px;
+  min-width: 0; overflow-x: auto; scrollbar-width: none; -ms-overflow-style: none;
+}
+.ta-nav::-webkit-scrollbar { display: none; }
 .top-link {
+  flex: none;
+  display: inline-flex; align-items: center; height: 34px; padding: 0 11px;
   color: var(--muted); font-size: 14px; text-decoration: none; cursor: pointer;
-  padding: 8px 12px; border-radius: 8px; line-height: 1; white-space: nowrap;
+  border-radius: var(--radius-md); line-height: 1; white-space: nowrap;
+  transition: color .15s, background .15s;
 }
 .top-link:hover { color: var(--text); background: var(--accent-soft); }
+
+/* 组间分隔：一像素竖线，比留白更能说明「这是两类东西」 */
+.ta-sep { flex: none; width: var(--bd-w); height: 18px; background: var(--border-strong); }
+
+.ta-tools { display: flex; align-items: center; gap: 6px; }
+
 .theme-btn {
+  width: 34px; height: 34px; padding: 0; flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
   background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
-  border-radius: 8px; width: 36px; height: 36px; font-size: 16px; cursor: pointer; line-height: 1;
-  display: inline-flex; align-items: center; justify-content: center; padding: 0;
+  border-radius: var(--radius-md); cursor: pointer;
+  transition: color .15s, border-color .15s, background .15s;
 }
-.theme-btn:hover { border-color: var(--accent); background: var(--accent-soft); }
+.theme-btn:hover { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.theme-btn svg {
+  width: 16px; height: 16px; fill: none; stroke: currentColor;
+  stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
+}
+.theme-btn .ico-sun { display: none; }
+html[data-theme="light"] .theme-btn .ico-moon { display: none; }
+html[data-theme="light"] .theme-btn .ico-sun { display: block; }
 
 /* 顶栏健康度徽标（在主题按钮左侧）：定时任务产出是否正常，一眼可见。
    数据源与「关于 → 运行状态」卡片、ntfy 推送同源（GET /api/ops/status），
    避免出现「徽标说正常、推送说异常」的分裂。仅管理员登录态显示。 */
 .ops-pill {
   display: inline-flex; align-items: center; gap: 6px;
-  height: 36px; padding: 0 10px; border-radius: 8px; cursor: pointer;
+  height: 34px; padding: 0 10px; border-radius: var(--radius-md); cursor: pointer;
   border: 1px solid var(--border); background: var(--panel-2);
   color: var(--muted); font-size: 13px; line-height: 1; white-space: nowrap;
   text-decoration: none;
@@ -397,16 +424,40 @@ th { color: var(--muted); font-weight: 600; }
 /* ============ 通用 ============ */
 .hidden { display: none !important; }
 
-.brand { flex: 1; min-width: 0; }
+.brand { flex: 1 1 auto; min-width: 88px; }
 .brand-link { color: inherit; text-decoration: none; display: inline-block; cursor: pointer; }
 .brand-link:hover h1 { text-decoration: underline; text-underline-offset: 4px; }
-.user-chip { display: flex; align-items: center; gap: 10px; font-size: 13px; }
-.uc-email { color: var(--text); }
-.uc-badge {
-  background: rgba(56,139,253,.15); color: var(--accent);
-  border: 1px solid rgba(56,139,253,.4); border-radius: 999px;
-  padding: 1px 8px; font-size: 12px;
+.user-chip {
+  display: flex; align-items: center; gap: 8px; min-width: 0;
+  height: 34px; padding: 0 4px;
+  background: var(--panel-2); border: var(--bd-w) solid var(--border);
+  border-radius: var(--radius-pill); font-size: 13px;
 }
+/* 头像：取邮箱首字母。窄屏隐藏用户名后，仍能一眼看出「登录的是谁」 */
+.uc-avatar {
+  flex: none; width: 26px; height: 26px; border-radius: 50%;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 12px; font-weight: 600; color: #fff;
+  background: linear-gradient(135deg, var(--accent), var(--accent-hover));
+}
+.uc-name {
+  color: var(--text); font-size: 13px; max-width: 110px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.uc-badge {
+  flex: none; background: rgba(56,139,253,.14); color: var(--accent);
+  border: 1px solid rgba(56,139,253,.32); border-radius: var(--radius-pill);
+  padding: 1px 7px; font-size: 11px; line-height: 1.5; white-space: nowrap;
+}
+/* 角色与「退出」之间的细分隔：退出是动作，不是身份的一部分 */
+.uc-div { flex: none; width: var(--bd-w); height: 14px; background: var(--border-strong); }
+.uc-out {
+  flex: none; height: 26px; padding: 0 10px;
+  background: transparent; border: none; border-radius: var(--radius-pill);
+  color: var(--muted); font-size: 13px; line-height: 1; cursor: pointer;
+  transition: color .15s, background .15s;
+}
+.uc-out:hover { color: var(--red); background: rgba(248,81,73,.12); }
 
 /* ============ 登录门禁 ============ */
 .auth-screen {
@@ -486,9 +537,22 @@ th { color: var(--muted); font-weight: 600; }
   padding: 2px 8px; font-size: 15px; color: var(--code-text); letter-spacing: 1px;
 }
 
+/* 平板 / 窄桌面（769–980px）：8 个导航项 + 状态 + 主题 + 用户胶囊挤不下，
+   此时优先压缩导航内边距与用户名；再窄就由 .ta-nav 自己横向滚动，
+   而不是把品牌标题挤成竖排单字。 */
+@media (min-width: 769px) and (max-width: 980px) {
+  .top-actions { gap: 8px; }
+  .top-link { font-size: 13px; padding: 0 8px; }
+  /* 名字挤到 84px 只会截成「tojoev…」，不如整段收掉：头像首字母 + 角色已足够识别 */
+  .uc-name { display: none; }
+  .uc-badge { padding: 1px 6px; }
+  /* 副标题是装饰信息，宽度不够时它会把标题挤成两行，直接收掉 */
+  header .sub { display: none; }
+}
+
 /* ============ 移动端 ============ */
 @media (max-width: 768px) {
-  .menu-btn { display: block; }
+  .menu-btn { display: block; width: 34px; height: 34px; font-size: 16px; }
   .layout { display: block; }
   .nav-drawer {
     display: block;
@@ -510,21 +574,36 @@ th { color: var(--muted); font-weight: 600; }
   .sug .signal { font-size: 18px; }
   .sub { display: none; }
   header { padding: 10px 12px; gap: 8px; }
-  .brand { min-width: 0; overflow: hidden; }
+  /* 品牌不再参与压缩：之前 .brand 是 flex:1 + basis 0，游客态 7 个导航链接把它的宽度
+     吃到 40 多像素，「慢量化」被截半个字。改为固定内容宽，让导航自己横向滚动。 */
+  .brand { flex: none; min-width: 0; overflow: hidden; }
   header h1 { font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .top-actions { gap: 2px; }
-  .top-link { font-size: 12px; padding: 6px 7px; }
-  .theme-btn { width: 32px; height: 32px; font-size: 15px; }
-  /* 窄屏顶栏已很挤：健康度徽标只留圆点，状态靠颜色 + 长按/悬停提示 */
+  .top-actions { gap: 8px; }
+  /* 游客态导航在顶栏：只让这一段滚动，工具与身份组始终留在右侧可见 */
+  .ta-nav {
+    flex: 1 1 auto; min-width: 0; gap: 0;
+    overflow-x: auto; scrollbar-width: none; -ms-overflow-style: none;
+  }
+  .ta-nav::-webkit-scrollbar { display: none; }
+  .top-link { height: 30px; font-size: 12px; padding: 0 6px; }
+  .ta-sep { height: 16px; }
+  .ta-tools { gap: 6px; }
+  .theme-btn { width: 32px; height: 32px; }
+  .theme-btn svg { width: 15px; height: 15px; }
+  /* 窄屏顶栏已很挤：健康度徽标收成一个正方形圆点，状态靠颜色 + 长按/悬停提示 */
   .ops-pill { height: 32px; padding: 0 8px; }
   .ops-pill .ops-pill-txt { display: none; }
+  .ops-pill:not(.hidden) { width: 32px; padding: 0; justify-content: center; }
   /* 登录态：顶栏文字链接收进导航抽屉（☰ 打开）；游客无抽屉，保留顶栏链接 */
-  body:not(.guest-mode) .top-actions .top-link { display: none; }
+  body:not(.guest-mode) .ta-nav,
+  body:not(.guest-mode) .ta-sep-nav { display: none; }
   body.guest-mode .menu-btn { display: none; }   /* 游客无抽屉，隐藏菜单按钮避免误触灰色遮罩 */
-  .user-chip { max-width: 130px; font-size: 12px; gap: 6px; }
-  .uc-email { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .user-chip { height: 32px; gap: 6px; padding: 0 3px; }
+  .uc-avatar { width: 24px; height: 24px; font-size: 11px; }
+  .uc-name { max-width: 72px; font-size: 12px; }
   .uc-badge { display: none; }
-  .user-chip .btn-mini { flex-shrink: 0; white-space: nowrap; padding: 6px 8px; }
+  .uc-div { height: 12px; }
+  .uc-out { height: 24px; padding: 0 8px; font-size: 12px; }
 }
 
 /* ============ 圆桌讨论 ============ */
@@ -907,6 +986,7 @@ th { color: var(--muted); font-weight: 600; }
   /* 导航项增多后，允许顶栏横向滚动，避免挤压品牌 */
   .top-actions { min-width: 0; overflow-x: auto; scrollbar-width: none; -ms-overflow-style: none; }
   .top-actions::-webkit-scrollbar { display: none; }
+  .ta-tools, .user-chip { flex: none; }   /* 右侧两组不压缩；导航自己横向滚动（见上） */
   .top-link { flex-shrink: 0; }
 }
 

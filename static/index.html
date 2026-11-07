@@ -11,7 +11,7 @@
   <script>
     (function(){ try { if (localStorage.getItem('qw_theme') === 'light') document.documentElement.dataset.theme = 'light'; } catch(e){} })();
   </script>
-  <link rel="stylesheet" href="/style.css?v=99" />
+  <link rel="stylesheet" href="/style.css?v=100" />
   <script src="/vendor/echarts.min.js?v=27"></script>
   <script src="/vendor/marked.min.js?v=1"></script>
   <script src="/vendor/purify.min.js?v=1"></script>
@@ -23,20 +23,32 @@
       <a id="brand-link" class="brand-link" href="javascript:void(0)" title="返回首页" aria-label="返回首页"><h1>慢量化</h1></a>
       <span class="sub">建议 → 反馈 → 再预测</span>
     </div>
+    <!-- 顶栏右侧分三组：导航 / 工具（状态 + 主题）/ 身份（用户 + 角色 + 退出）。
+         组间用一条竖线分隔，控件统一 34px 高，避免三种尺寸混排。 -->
     <div class="top-actions">
-      <a id="btn-news" class="top-link" data-nav="news">资讯</a>
-      <a id="btn-roundtable" class="top-link" data-nav="roundtable">圆桌</a>
-      <a id="btn-forum" class="top-link" data-nav="forum">论坛</a>
-      <a id="btn-dashboard" class="top-link" data-nav="dashboard">交易</a>
-      <a id="btn-watchlist" class="top-link" data-nav="watchlist">自选</a>
-      <a id="btn-chief" class="top-link" data-nav="chief">主事</a>
-      <a id="nav-users" class="top-link hidden" data-nav="users">设置</a>
-      <a id="btn-about" class="top-link" data-nav="about">关于</a>
-      <!-- 健康度徽标：定时任务是否按预期产出，一眼可见（仅管理员登录态显示，点开进关于看明细）-->
-      <a id="ops-pill" class="ops-pill hidden" href="javascript:void(0)" title="运行状态" aria-label="运行状态">
-        <span class="ops-dot"></span><span class="ops-pill-txt">—</span>
-      </a>
-      <button id="btn-theme" class="theme-btn" type="button" title="切换浅色 / 深色" aria-label="切换主题">🌙</button>
+      <nav class="ta-nav" aria-label="主导航">
+        <a id="btn-news" class="top-link" data-nav="news">资讯</a>
+        <a id="btn-roundtable" class="top-link" data-nav="roundtable">圆桌</a>
+        <a id="btn-forum" class="top-link" data-nav="forum">论坛</a>
+        <a id="btn-dashboard" class="top-link" data-nav="dashboard">交易</a>
+        <a id="btn-watchlist" class="top-link" data-nav="watchlist">自选</a>
+        <a id="btn-chief" class="top-link" data-nav="chief">主事</a>
+        <a id="nav-users" class="top-link hidden" data-nav="users">设置</a>
+        <a id="btn-about" class="top-link" data-nav="about">关于</a>
+      </nav>
+      <span class="ta-sep ta-sep-nav" aria-hidden="true"></span>
+      <div class="ta-tools">
+        <!-- 健康度徽标：定时任务是否按预期产出，一眼可见（仅管理员登录态显示，点开进关于看明细）-->
+        <a id="ops-pill" class="ops-pill hidden" href="javascript:void(0)" title="运行状态" aria-label="运行状态">
+          <span class="ops-dot"></span><span class="ops-pill-txt">—</span>
+        </a>
+        <!-- 主题图标用内联 SVG 双态切换（CSS 按 html[data-theme] 显隐），不用 emoji——emoji 在
+             不同系统下字形/配色不一，和顶栏其它线性图标风格不搭。 -->
+        <button id="btn-theme" class="theme-btn" type="button" title="切换浅色 / 深色" aria-label="切换主题">
+          <svg class="ico-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.9 13.3A8.6 8.6 0 1 1 10.7 3.1a6.9 6.9 0 0 0 10.2 10.2z"/></svg>
+          <svg class="ico-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.1"/><path d="M12 2.6v2.2M12 19.2v2.2M4.4 4.4l1.6 1.6M18 18l1.6 1.6M2.6 12h2.2M19.2 12h2.2M4.4 19.6l1.6-1.6M18 6l1.6-1.6"/></svg>
+        </button>
+      </div>
       <div id="user-chip" class="user-chip hidden"></div>
     </div>
   </header>
@@ -152,9 +164,9 @@
   </div>
 
   <!-- 前端脚本按序加载（经典脚本，共享全局作用域）：由原 app.js 按顶层边界原样拆分 -->
-  <script src="/js/01-core.js?v=63"></script>
+  <script src="/js/01-core.js?v=64"></script>
   <script src="/js/02-dashboard.js?v=62"></script>
-  <script src="/js/03-auth.js?v=62"></script>
+  <script src="/js/03-auth.js?v=63"></script>
   <script src="/js/04-about-users.js?v=70"></script>
   <script src="/js/05-roundtable.js?v=87"></script>
   <script src="/js/06-pages.js?v=67"></script>

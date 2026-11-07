@@ -70,12 +70,18 @@ const guestApi = (method, path, body) => {
 };
 
 // ===== 主题（浅色 / 深色）=====
+// 图标不在这里写：btn-theme 内含月亮/太阳两个 SVG，靠 html[data-theme] 由 CSS 显隐，
+// 只同步 dataset 与可读提示即可（原先用 emoji textContent，跨系统字形不一致）。
 function applyTheme() {
   const t = localStorage.getItem("qw_theme") || "dark";
   if (t === "light") document.documentElement.dataset.theme = "light";
   else delete document.documentElement.dataset.theme;
   const btn = document.getElementById("btn-theme");
-  if (btn) btn.textContent = (t === "light") ? "☀️" : "🌙";
+  if (btn) {
+    const light = t === "light";
+    btn.title = light ? "当前浅色，点击切换为深色" : "当前深色，点击切换为浅色";
+    btn.setAttribute("aria-label", btn.title);
+  }
 }
 function toggleTheme() {
   const cur = document.documentElement.dataset.theme === "light" ? "light" : "dark";
