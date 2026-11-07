@@ -178,6 +178,23 @@ PYEOF
   kill "$SMOKE_PID" 2>/dev/null || true
   wait "$SMOKE_PID" 2>/dev/null || true
   rm -rf "$TMP_DIR"
+
+  # 4) 单元测试：阻止「改了业务逻辑、测试没跑」直接上线
+  #    测试是纯本地内存库脚本，不碰线上数据，也不需要服务端装任何依赖。
+  #    紧急绕过：SKIP_TESTS=1 ./deploy.sh deploy
+  if [ "${SKIP_TESTS:-0}" = "1" ]; then
+    warn "已跳过单元测试（SKIP_TESTS=1）"
+  elif [ -f "$LOCAL_DIR/run_tests.sh" ]; then
+    if ! ( cd "$LOCAL_DIR" && bash run_tests.sh >/tmp/quant-run-tests.log 2>&1 ); then
+      err "--- 测试输出尾部 ---"
+      tail -n 30 /tmp/quant-run-tests.log >&2 || true
+      die "单元测试未通过，终止部署（详见 /tmp/quant-run-tests.log）"
+    fi
+    info "单元测试通过：$(grep -E '通过 [0-9]+' /tmp/quant-run-tests.log | tail -1 | sed 's/^ *//')"
+  else
+    warn "未找到 run_tests.sh，跳过单元测试"
+  fi
+
   info "本地验证全部通过"
 }
 
