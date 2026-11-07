@@ -94,8 +94,8 @@ async function renderRoundtable() {
       </div>
       <div class="panel">
         <h3>AI 席位 <span class="muted">接入方式：LLM Key 自动 / 手动回填 / MCP（待接）· 观点每日自动存档论坛</span>
-          <button class="btn-mini ghost" id="rt-seat-collapse" title="折叠所有席位卡，只看标题与状态">全部折叠</button>
-          <button class="btn-mini ghost" id="rt-seat-expand" title="展开所有席位卡，阅读完整观点">全部展开</button>
+          <button class="btn-mini ghost" id="rt-seat-collapse" title="折叠所有席位卡与观点分析 / 观点复盘面板，只看标题与状态">全部折叠</button>
+          <button class="btn-mini ghost" id="rt-seat-expand" title="展开所有席位卡与观点分析 / 观点复盘面板，阅读完整内容">全部展开</button>
           ${rtState.admin ? `<button class="btn-mini ghost" id="rt-add-seat-toggle" style="margin-left:8px">+ 新增席位</button>` : ""}
         </h3>
         <div class="rt-seats" id="rt-seats"><span class="muted">加载中…</span></div>
@@ -541,17 +541,25 @@ function rtApplyFold(card, folded, label) {
 
 // 观点分析 / 观点复盘两个「类席位卡」面板的折叠：复用同一套 localStorage 折叠集合
 // （rtFoldSet/rtFoldSave），折叠态与席位卡完全一致的视觉与持久化行为。
+// 这两个面板是 #rt-seats 的兄弟节点（不在容器内），所以批量折叠要单独带上它们，
+// 见 rtFoldAll —— 批量路径曾因此漏掉这两个面板，并把它们的持久化状态一并抹掉。
+const RT_AUX_PANELS = { "rt-analysis-panel": "观点分析", "rt-review-panel": "观点复盘" };
+
 function rtFoldAux(id, folded) {
   const card = document.getElementById(id);
   if (!card) return;
   const set = rtFoldSet();
   if (folded) set.add(id); else set.delete(id);
   rtFoldSave(set);
-  rtApplyFold(card, folded, id === "rt-analysis-panel" ? "观点分析" : "观点复盘");
-  // 复盘面板的 echarts 在折叠（display:none）时建图会得到 0 尺寸，展开后需 resize 重绘
-  if (!folded && id === "rt-review-panel" && typeof rtReviewChart !== "undefined" && rtReviewChart) {
-    setTimeout(() => { try { rtReviewChart.resize(); } catch (e) {} }, 0);
-  }
+  rtApplyFold(card, folded, RT_AUX_PANELS[id] || "该席位观点");
+  rtResizeReviewChart(folded, id);
+}
+
+// 复盘面板的 echarts 在折叠（display:none）时建图会得到 0 尺寸，展开后需 resize 重绘
+function rtResizeReviewChart(folded, id) {
+  if (folded || id !== "rt-review-panel") return;
+  if (typeof rtReviewChart === "undefined" || !rtReviewChart) return;
+  setTimeout(() => { try { rtReviewChart.resize(); } catch (e) {} }, 0);
 }
 
 function rtFoldSeat(sid, folded) {
@@ -563,12 +571,31 @@ function rtFoldSeat(sid, folded) {
   rtApplyFold(card, folded);
 }
 
+// 批量折叠：席位卡 + 观点分析 + 观点复盘一起收/展。
+// 注意存储只在这里整体重写一次——逐个调 rtFoldAux 会每个都读改写一遍，且顺序依赖易出错。
 function rtFoldAll(folded) {
-  const cards = document.querySelectorAll("#rt-seats .rt-seat");
-  if (!cards.length) { showToast("暂无席位卡片"); return; }
-  rtFoldSave(folded ? new Set([...cards].map(c => c.getAttribute("data-seat-id"))) : new Set());
+  const cards = [...document.querySelectorAll("#rt-seats .rt-seat")];
+  const auxes = Object.keys(RT_AUX_PANELS)
+    .map(id => document.getElementById(id))
+    .filter(Boolean);
+  if (!cards.length && !auxes.length) { showToast("暂无可折叠的席位卡片"); return; }
+
+  const set = folded
+    ? new Set([
+        ...cards.map(c => String(c.getAttribute("data-seat-id"))),
+        ...auxes.map(a => a.id),
+      ])
+    : new Set();
+  rtFoldSave(set);
+
   cards.forEach(c => rtApplyFold(c, folded));
-  showToast(folded ? `已折叠全部 ${cards.length} 个席位` : "已展开全部席位");
+  auxes.forEach(a => rtApplyFold(a, folded, RT_AUX_PANELS[a.id]));
+  rtResizeReviewChart(folded, "rt-review-panel");
+
+  const parts = [];
+  if (cards.length) parts.push(`${cards.length} 个席位`);
+  if (auxes.length) parts.push(auxes.map(a => RT_AUX_PANELS[a.id]).join(" / "));
+  showToast(`${folded ? "已折叠" : "已展开"}全部${parts.length ? "：" + parts.join(" + ") : ""}`);
 }
 
 function rtRenderSeats() {
