@@ -16,6 +16,25 @@ class ProjectCreate(BaseModel):
     category: str = ""
 
 
+# ================= 自选关注（watchlist）=================
+class WatchlistItemCreate(BaseModel):
+    code: str
+    name: str = ""
+    market: str = "A"
+    note: str = ""
+    strategy_type: str = "momentum"
+
+
+class WatchlistItemOut(BaseModel):
+    id: int
+    code: str
+    name: str
+    market: str
+    note: str
+    strategy_type: str = "momentum"
+    created_at: Optional[str] = None
+
+
 class ProjectOut(BaseModel):
     id: int
     name: str

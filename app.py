@@ -33,7 +33,7 @@ from db import (
     RoundtableSeat, RoundtablePost, RoundtableStyle, ForumThread, ForumPost, Setting,
     NewsFeed, NewsItem, NewsInjectLog, NewsDigest, SettleReport, LLMCallLog,
     RtAnalysis,
-    ChiefGoal, ChiefSession, ChiefTurn, ChiefAction,
+    ChiefGoal, ChiefSession, ChiefTurn, ChiefAction, WatchlistItem,
 )
 from models import (
     ProjectCreate, ProjectOut, ProjectUpdate, PricePoint, PredictionCreate, PredictionOut,
@@ -48,6 +48,7 @@ from models import (
     NewsOpmlIn, DailyReportReq, SettleReportReq,
     NewsDigestReq, NewsScoreReq,
     ChiefWeightItem, ChiefWeightsIn, ChiefGoalOut, ChiefPrefIn,
+    WatchlistItemCreate, WatchlistItemOut,
 )
 from predictor import run_strategy, STRATEGY_CATALOG, rolling_predict, forecast_future
 from datasource import (
@@ -62,12 +63,21 @@ import rtreview
 app = FastAPI(title="慢量化", version="0.1.0")
 
 
-# ---- 静态资源禁用缓存：部署后浏览器立即拉取新前端，避免旧 app.js 缓存 ----
+# ---- 静态资源缓存策略：一律 no-cache（每次重验，未改走 304）----
+# 历史坑：此前的白名单停在「单文件 app.js」时代（("/app.js", "/style.css", "/index.html")），
+#   前端拆成 js/01-core.js ~ js/10-watchlist.js 之后，十个模块与真实入口 "/" 全部漏网，
+#   落入浏览器启发式缓存（时长 =(now - Last-Modified) * 10%，实测约 3 小时），
+#   于是部署后刷新仍可能拿到旧的 index.html 与旧 JS —— 升了 ?v= 也白搭。
+# 现在改为「按扩展名 + 根路径」匹配，统一发 no-cache：
+#   每次都向服务器验证，未变更返回 304（几百字节），变更立即生效。
+#   注意 no-cache ≠ no-store：前者保留缓存但要重验，后者每次全量下载（此前 style.css 用的
+#   no-store，76KB 每次重下；js 合计 312KB + vendor 0.9MB 若也 no-store 就更浪费）。
 @app.middleware("http")
 async def no_cache_static(request: Request, call_next):
     resp = await call_next(request)
-    if request.url.path in ("/app.js", "/style.css", "/index.html"):
-        resp.headers["Cache-Control"] = "no-store, max-age=0"
+    p = request.url.path
+    if p == "/" or p.endswith((".js", ".css", ".html")):
+        resp.headers["Cache-Control"] = "no-cache"
     return resp
 
 
@@ -304,6 +314,23 @@ def replay(feedbacks, seed_shares=0.0, seed_cost=0.0):
     """对外展示用：在 _replay_raw 基础上对持仓/成本四舍五入（成本保留2位）。"""
     out, pos = _replay_raw(feedbacks, seed_shares, seed_cost)
     return out, dict(shares=round(pos["shares"], 4), avg=round(pos["avg"], 2), realized=round(pos["realized"], 2))
+
+
+def _apply_position(p, pos):
+    """把回放结果写回项目持仓——**唯一写入口**，新增/编辑反馈都必须走这里。
+
+    两处口径必须一致，否则「改一笔反馈」和「新增一笔反馈」写出的成本基准不同，
+    反复编辑就会漂移。实测差异原本出在 cost：
+      submit_feedback 用 _replay_raw（全精度）→ cost 全精度
+      update_feedback 用 replay()（展示版）→ cost 被 round 到 2 位
+    而 cost 随后会被 _holding_initial 反推建仓起点，截成 2 位的误差会在每次
+    编辑反馈时被重新放大进**全部历史** realized_pnl。
+
+    口径：shares 保留 4 位（A 股整数、基金份额 2 位都够，同时清掉浮点累加噪声）；
+    cost **不截断**（精度只损失不增值，展示层会自行格式化）。
+    """
+    p.position_shares = round(pos["shares"], 4)
+    p.position_cost = pos["avg"]
 
 
 def _holding_initial(fbs, cur_shares, cur_cost):
@@ -595,6 +622,167 @@ def delete_project(pid: int, u: User = Depends(get_current_user), db: Session = 
     db.delete(p)
     db.commit()
     return {"ok": True}
+
+
+# ---------------- 自选关注（watchlist）----------------
+# 与持仓 projects 解耦：只存用户想跟随的标的（code/name/market/note），
+# 不做行情/持仓计算；需要完整图表时由前端「转为持仓标的」复用 /api/projects。
+@app.get("/api/watchlist", response_model=list[WatchlistItemOut])
+def list_watchlist(u: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    rows = (db.query(WatchlistItem)
+            .filter(WatchlistItem.owner_id == u.id)
+            .order_by(WatchlistItem.created_at.desc()).all())
+    return [WatchlistItemOut(
+        id=w.id, code=w.code, name=w.name, market=w.market,
+        note=w.note or "", strategy_type=w.strategy_type or "momentum",
+        created_at=w.created_at.isoformat() if w.created_at else None,
+    ) for w in rows]
+
+
+@app.post("/api/watchlist", response_model=WatchlistItemOut, status_code=201)
+def add_watchlist(body: WatchlistItemCreate, u: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    code = (body.code or "").strip().upper()
+    if not code:
+        raise HTTPException(400, "code required")
+    exist = db.query(WatchlistItem).filter(
+        WatchlistItem.owner_id == u.id, WatchlistItem.code == code).first()
+    if exist:
+        raise HTTPException(409, "already in watchlist")
+    w = WatchlistItem(
+        owner_id=u.id, code=code,
+        name=(body.name or "").strip(),
+        market=normalize_market(body.market),
+        note=(body.note or "").strip(),
+        strategy_type=body.strategy_type or "momentum",
+    )
+    db.add(w); db.commit(); db.refresh(w)
+    return WatchlistItemOut(
+        id=w.id, code=w.code, name=w.name, market=w.market,
+        note=w.note or "", strategy_type=w.strategy_type or "momentum",
+        created_at=w.created_at.isoformat() if w.created_at else None,
+    )
+
+
+@app.patch("/api/watchlist/{wid}", response_model=WatchlistItemOut)
+def update_watchlist(wid: int, body: dict, u: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    w = db.query(WatchlistItem).filter(
+        WatchlistItem.id == wid, WatchlistItem.owner_id == u.id).first()
+    if not w:
+        raise HTTPException(404, "not found")
+    if "note" in body:
+        w.note = (body.get("note") or "").strip()
+    if "name" in body:
+        w.name = (body.get("name") or "").strip()
+    if "strategy_type" in body and body.get("strategy_type"):
+        w.strategy_type = body.get("strategy_type")
+    db.commit(); db.refresh(w)
+    return WatchlistItemOut(
+        id=w.id, code=w.code, name=w.name, market=w.market,
+        note=w.note or "", strategy_type=w.strategy_type or "momentum",
+        created_at=w.created_at.isoformat() if w.created_at else None,
+    )
+
+
+@app.delete("/api/watchlist/{wid}")
+def delete_watchlist(wid: int, u: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    w = db.query(WatchlistItem).filter(
+        WatchlistItem.id == wid, WatchlistItem.owner_id == u.id).first()
+    if not w:
+        raise HTTPException(404, "not found")
+    db.delete(w); db.commit()
+    return {"ok": True}
+
+
+# 自选标的行情（只读，不落库）：按代码实时拉取历史序列用于详情预览。
+# 进程内缓存 1 小时，避免每次点开详情都打外部数据源（与项目自动拉取的限频思路一致）。
+_wl_price_cache = {}   # key: f"{code}|{market}|{days}" -> (ts, (rows, source))
+
+
+@app.get("/api/watchlist/{wid}/chart")
+def watchlist_chart(wid: int, days: int = 60, force: bool = False,
+                    u: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    w = db.query(WatchlistItem).filter(
+        WatchlistItem.id == wid, WatchlistItem.owner_id == u.id).first()
+    if not w:
+        raise HTTPException(404, "not found")
+    mk = normalize_market(w.market)
+    d = 365 if mk == "fund" else (days or 60)
+    key = f"{w.code}|{mk}|{d}"
+    cached = _wl_price_cache.get(key)
+    if not force and cached and (time.time() - cached[0]) < 3600:
+        rows, source = cached[1]
+    else:
+        try:
+            rows, source = fetch_hist(w.code, mk, d)
+        except Exception as e:
+            raise HTTPException(502, f"行情拉取失败：{e}")
+    if not rows:
+        raise HTTPException(502, "未获取到任何行情数据")
+    _wl_price_cache[key] = (time.time(), (rows, source))
+    closes = [r[1] for r in rows]
+    dates = [r[0] for r in rows]
+    # 策略预测价曲线（贯穿历史 + 外推未来 5 日），与交易页个股详情同款
+    stype = w.strategy_type or "momentum"
+    try:
+        curve = rolling_predict(dates, closes, stype, "{}") + \
+                forecast_future(dates, closes, stype, "{}", days=5)
+        strat_curve = [{"date": c[0], "predicted_price": c[1],
+                        "predicted_low": c[2], "predicted_high": c[3],
+                        "signal": c[4]} for c in curve]
+    except Exception:
+        strat_curve = []
+    # 最新建议（曲线末个有效点），供详情页“最新操作建议”默认展示
+    last_sug = None
+    for c in reversed(strat_curve):
+        if c["predicted_price"] is not None:
+            last_sug = c; break
+    return {
+        "ok": True,
+        "code": w.code, "name": w.name, "market": mk, "source": source,
+        "dates": dates,
+        "closes": closes,
+        "strategy_type": stype,
+        "strategy_curve": strat_curve,
+        "latest_suggestion": last_sug,
+        "latest_close": closes[-1],
+        "start": rows[0][0], "end": rows[-1][0], "count": len(rows),
+    }
+
+
+# 自选标的「操作建议/预测线」：实时按代码拉历史序列后用同一套策略引擎计算，不落库、不要求持仓。
+@app.post("/api/watchlist/{wid}/suggest")
+def watchlist_suggest(wid: int, body: Optional[dict] = None,
+                      u: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    w = db.query(WatchlistItem).filter(
+        WatchlistItem.id == wid, WatchlistItem.owner_id == u.id).first()
+    if not w:
+        raise HTTPException(404, "not found")
+    mk = normalize_market(w.market)
+    days = 365 if mk == "fund" else 250
+    try:
+        rows, source = fetch_hist(w.code, mk, days)
+    except Exception as e:
+        raise HTTPException(502, f"行情拉取失败：{e}")
+    if not rows:
+        raise HTTPException(502, "未获取到任何行情数据")
+    stype = (body and body.get("strategy_type")) or "momentum"
+    try:
+        pred = run_strategy(stype, "{}", rows)
+    except Exception as e:
+        raise HTTPException(500, f"策略计算失败：{e}")
+    pred["date"] = pred.get("date") or datetime.utcnow().strftime("%Y-%m-%d")
+    return {
+        "ok": True,
+        "date": pred["date"],
+        "signal": pred.get("signal"),
+        "predicted_price": pred.get("predicted_price"),
+        "predicted_low": pred.get("predicted_low"),
+        "predicted_high": pred.get("predicted_high"),
+        "confidence": pred.get("confidence", 0.5),
+        "model": pred.get("model", stype),
+        "note": pred.get("note", ""),
+        "source": source,
+    }
 
 
 # ---------------- 标的分类标签自动推断 ----------------
@@ -895,10 +1083,9 @@ def submit_feedback(pid: int, body: FeedbackCreate, u: User = Depends(get_curren
     # position_shares 已是『含全部历史反馈的当前持仓』，本笔操作直接作用于当前持仓即可。
     # 用全精度回放，避免四舍五入误差在反复买卖/反向还原基准时累积漂移。
     replayed, pos = _replay_raw([new_fb], p.position_shares or 0.0, p.position_cost or 0.0)
-    new_fb.realized_pnl = pos["realized"]
+    new_fb.realized_pnl = round(pos["realized"], 2)   # 金额统一 2 位，与 update_feedback 对齐
     # 维护当前持仓：买入/卖出后写回项目，使『持仓』在详情/列表/圆桌各处一致可见
-    p.position_shares = round(pos["shares"], 4)
-    p.position_cost = pos["avg"]
+    _apply_position(p, pos)
     db.add(new_fb)
     db.commit()
     db.refresh(new_fb)
@@ -935,13 +1122,14 @@ def update_feedback(pid: int, fid: int, body: FeedbackUpdate,
     if body.note is not None:
         fb.note = body.note
     # 3) 全量重放：重算逐笔实现盈亏 + 最终持仓（改一笔会牵连后续成本基准）
+    # 用 _replay_raw（全精度）而不是 replay()（展示版：shares 4 位 / avg 2 位）——
+    # 写库口径必须与 submit_feedback 一致，否则编辑一次就把成本基准截掉精度。
     fbs_new = db.query(Feedback).filter(Feedback.project_id == pid).all()
-    replayed, pos = replay(fbs_new, init_s, init_c)
+    replayed, pos = _replay_raw(fbs_new, init_s, init_c)
     realized_map = {f.id: r for f, r in replayed}
     for f, r in replayed:
         f.realized_pnl = r
-    p.position_shares = pos["shares"]
-    p.position_cost = pos["avg"]
+    _apply_position(p, pos)
     db.commit()
     db.refresh(fb)
     return FeedbackOut(
@@ -1735,6 +1923,10 @@ def _build_snapshot(u, db) -> dict:
 
     totals 走 _account_totals（账户三指标的唯一定义，与仪表台 KPI 同源）——
     圆桌页顶部指标条直接用它，不要在页面里另算一遍。
+
+    每个 holding 额外带 `consensus`（AI 席位对该标的的方向共识，来自
+    rtreview.consensus_by_code，**只反映最近一个观点日**，非实时）；
+    无圆桌数据时为 None，前端显示「—」。
     """
     q = db.query(Project)
     if not u.is_admin:
@@ -1742,6 +1934,14 @@ def _build_snapshot(u, db) -> dict:
     projects = q.order_by(Project.pinned.desc(), Project.created_at.desc()).all()
 
     holdings = []
+    # 圆桌席位共识（与主事提示词共用 rtreview.consensus_by_code，同一份数）。
+    # ⚠️ 必须用 newsai.norm_code 归一化后再查：持仓表存 '600221.SH'，
+    #    复盘表存 '600221'，不过归一化会让该标的静默丢失（实测 13 个里有 1 个）。
+    try:
+        cons = rtreview.consensus_by_code(db)
+    except Exception as e:
+        logger.warning("圆桌共识聚合失败：%s", e)
+        cons = {}
     for p in projects:
         shares, cost, _fbs = _effective_position(p, db)
         if shares <= 0:
@@ -1770,6 +1970,8 @@ def _build_snapshot(u, db) -> dict:
         if pred:
             h["latest_signal"] = pred.signal
             h["latest_signal_date"] = pred.date
+        # AI 席位共识（按持仓总览列展示）：无数据为 None，前端显示「—」
+        h["consensus"] = cons.get(newsai.norm_code(p.code or ""))
         holdings.append(h)
 
     try:
@@ -2125,6 +2327,20 @@ def rt_prompt(seat_id: int, u: User = Depends(get_current_user), db: Session = D
                            if s.style_id and db.get(RoundtableStyle, s.style_id) else ""),
             "news_count": len(news_items or []),
             "prompt": _snapshot_prompt_text(snap, s, _resolve_persona(s, db), news_items=news_items)}
+
+
+@app.get("/api/roundtable/posts/calendar")
+def rt_posts_calendar(u: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """各日期已生成观点的席位数（按日期倒序）。前端据此选「默认查看日期」：
+
+    - 今天有数据 → 默认今天（用户正 Contin 在做当天的圆桌）；
+    - 否则回退到「最近一个完整日期」（有观点席位数 == 启用席位数），
+      避免刷新后从「上次完整圆桌」跳到「今天空白进度」造成「AI 席位消失」的错觉。
+    """
+    rows = (db.query(RoundtablePost.date, func.count(RoundtablePost.id))
+            .group_by(RoundtablePost.date)
+            .order_by(RoundtablePost.date.desc()).all())
+    return [{"date": d, "count": c} for d, c in rows]
 
 
 @app.get("/api/roundtable/posts", response_model=list[RoundtablePostOut])
@@ -3927,8 +4143,7 @@ def _migrate_positions():
             if not fbs:
                 continue
             _, pos = _replay_raw(fbs, p.position_shares or 0.0, p.position_cost or 0.0)
-            p.position_shares = round(pos["shares"], 4)
-            p.position_cost = pos["avg"]
+            _apply_position(p, pos)
         db.add(Setting(key="migrated_position_maintained", value="1"))
         db.commit()
     except Exception as e:  # 迁移失败不应阻断启动
