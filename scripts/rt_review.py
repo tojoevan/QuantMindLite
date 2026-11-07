@@ -34,6 +34,8 @@ _APP_DIR = os.path.dirname(_HERE)          # quant-web 根目录（app.py 所在
 if _APP_DIR not in sys.path:
     sys.path.insert(0, _APP_DIR)
 
+import heartbeat  # noqa: E402 - 依赖上面的 sys.path 注入
+
 DEFAULT_DB = "/opt/quant-web/quantweb.db"
 DEFAULT_LOCK = "/tmp/quant-news.lock"
 
@@ -99,9 +101,13 @@ def main() -> int:
     lock_fd = _acquire_lock(args.lock, args.lock_wait)
     if args.lock_wait > 0 and lock_fd is None:
         log("ERROR 等资讯锁超时（其他资讯任务仍在跑），本次跳过")
+        heartbeat.beat("rt_review", "fail", "等资讯锁超时，本次跳过")
         return 1
 
     db = SessionLocal()
+    # 心跳：只记「这次到底跑没跑成」。--dry-run 是人工排查动作，不算正式执行，
+    # 写进去会让运维视图误以为任务当天正常跑过。
+    hb_state = {"status": "fail", "detail": "未执行完（异常退出）"}
     try:
         conf = None
         if not args.dry_run:
@@ -109,6 +115,7 @@ def main() -> int:
                 conf = appmod.news_llm_conf(db)
             except Exception as e:
                 log(f"ERROR LLM 配置不可用（抽取需要）：{e}")
+                hb_state["detail"] = f"LLM 配置不可用：{e}"
                 return 1
         try:
             if args.dry_run:
@@ -119,21 +126,36 @@ def main() -> int:
                 total = rtreview.backfill(db, conf, days=args.backfill, log=log)
                 log(f"OK   补批 {args.backfill} 天：{total['dates']} 个日期、"
                     f"{total['posts']} 条观点、{total['calls']} 条判断")
+                hb_state = {"status": "ok",
+                            "detail": f"补批 {args.backfill} 天：{total['dates']} 个日期、"
+                                      f"{total['calls']} 条判断"}
                 return 0
             if args.date:
                 r = rtreview.run_review(db, conf, date_s, log=log)
                 log(f"OK   复盘 {date_s}：{r['posts']} 条观点 → {r['calls']} 条判断"
                     f"（{r['records']} 条记录）")
+                hb_state = {"status": "ok",
+                            "detail": f"复盘 {date_s}：{r['posts']} 条观点 → {r['calls']} 条判断"}
                 return 0
             r = rtreview.daily(db, conf, log=log)
             log(f"OK   每日复盘：昨日 {r['reviewed']['posts']} 条观点 → "
                 f"{r['reviewed']['calls']} 条判断；近窗补算 {r['refreshed']} 条记录")
+            posts = r["reviewed"]["posts"]
+            hb_state = {
+                "status": "ok",
+                "detail": (f"昨日 {posts} 条观点 → {r['reviewed']['calls']} 条判断；"
+                           f"近窗补算 {r['refreshed']} 条"
+                           + ("（无观点，本轮无事可做）" if posts == 0 else "")),
+            }
             return 0
         except Exception as e:
             db.rollback()
             log(f"FAIL 观点复盘失败：{type(e).__name__}: {e}")
+            hb_state["detail"] = f"{type(e).__name__}: {e}"
             return 1
     finally:
+        if not args.dry_run:
+            heartbeat.beat("rt_review", hb_state["status"], hb_state["detail"])
         db.close()
         if lock_fd is not None:
             fcntl.flock(lock_fd, fcntl.LOCK_UN)

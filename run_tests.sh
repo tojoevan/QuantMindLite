@@ -36,6 +36,7 @@ REQUIRED=(
   test_consensus.py       # 圆桌标的共识：四态判定与 code 归一化
   test_chief_forum.py     # 主事结果同步论坛的幂等性
   test_chief_guard.py     # 会话归属校验(IDOR) + 上一期取值
+  test_heartbeat.py       # 任务心跳：写入契约、原子性、判定合并
 )
 # 可选项：依赖生产库副本 /tmp/prod-quantweb.db，缺失时测试自己 exit 2
 OPTIONAL=(

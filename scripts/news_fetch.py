@@ -40,6 +40,8 @@ _APP_DIR = os.path.dirname(_HERE)          # quant-web 根目录（app.py 所在
 if _APP_DIR not in sys.path:
     sys.path.insert(0, _APP_DIR)
 
+import heartbeat  # noqa: E402 - 依赖上面的 sys.path 注入
+
 DEFAULT_DB = "/opt/quant-web/quantweb.db"
 DEFAULT_LOCK = "/tmp/quant-news.lock"
 
@@ -94,9 +96,12 @@ def main() -> int:
     lock_fd = _acquire_lock(args.lock, args.lock_wait)
     if args.lock_wait > 0 and lock_fd is None:
         log("ERROR 等资讯锁超时（另一个资讯任务仍在跑），本次跳过")
+        heartbeat.beat("news_fetch", "fail", "等资讯锁超时，本次跳过")
         return 1
 
     db = SessionLocal()
+    # 心跳：区分「任务没跑」与「跑了但源里没新内容」，--dry-run 不算正式执行
+    hb_state = {"status": "fail", "detail": "未执行完（异常退出）"}
     try:
         appmod._ensure_default_feeds(db)
         q = db.query(NewsFeed)
@@ -113,6 +118,7 @@ def main() -> int:
             return 0
         if not feeds:
             log("没有可抓的源（订阅管理里添加，或检查是否被停用）")
+            hb_state = {"status": "ok", "detail": "无启用中的源，无事可做"}
             return 0
 
         # 中继配置检查与接口保持一致：本机只有 IPv6 出站，不走中继抓不到绝大多数源
@@ -120,6 +126,7 @@ def main() -> int:
         if not (conf.get("url") and conf.get("key")):
             log("ERROR 尚未配置中继（订阅管理 → 中继设置）。本机 VPS 只有 IPv6 出站，"
                 "不走中继将无法访问绝大多数资讯源。")
+            hb_state["detail"] = "未配置中继，抓取未执行"
             return 2
         log(f"relay conf ok（url={conf.get('url')}）")
 
@@ -133,8 +140,15 @@ def main() -> int:
             f"新增 {stats['added']} 条，更新 {stats['updated']} 条，"
             f"空源 {stats['empty']} 个")
         failed = [r for r in stats.get("results", []) if not r.get("ok") and not r.get("empty")]
+        hb_state = {
+            "status": "ok",
+            "detail": (f"{stats['ok']}/{stats['feeds']} 源成功，新增 {stats['added']} 条"
+                       + (f"，{len(failed)} 源失败" if failed else "")),
+        }
         return 1 if failed else 0
     finally:
+        if not args.dry_run:
+            heartbeat.beat("news_fetch", hb_state["status"], hb_state["detail"])
         db.close()
         if lock_fd is not None:
             fcntl.flock(lock_fd, fcntl.LOCK_UN)

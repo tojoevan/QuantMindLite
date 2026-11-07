@@ -26,6 +26,7 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import func
 
+import heartbeat as hb
 from db import (
     MarketPrice,
     NewsDigest,
@@ -116,11 +117,38 @@ def _check(key: str, label: str, schedule: str, age_h: float | None,
 #   资讯类按「每天 2 次」给 30h 宽限；按天产出的给 48h（容一次失败）；
 #   涉及行情的给 96h（要跨周末与节假日）；备份给 36h。
 
+
+def _apply_heartbeat(item: dict, task: str, max_h: float) -> dict:
+    """用心跳修正判定，补上「没跑」和「跑了但没事做」的区别。
+
+    产出检查只能证明「有东西产出来」，于是上游没数据时任务明明跑了，
+    却和任务挂了一样长红/一样绿。有心跳后：
+        心跳新鲜 + 上次成功 → ok（没产出只是无事可做）
+        心跳新鲜 + 上次失败 → error（立即可见，不必等阈值）
+        心跳超期            → 按心跳年龄判 warn / error（任务没在跑）
+    没有心跳文件时原样返回，兼容尚未接入心跳的任务。
+    """
+    h = hb.read(task)
+    age = hb.age_hours(h)
+    if age is None:
+        return item
+    item["age_hours"] = round(age, 1)
+    item["age_text"] = _fmt_age(age)
+    item["status"] = _grade(age, max_h)
+    item["source"] = "heartbeat"
+    if h.get("status") == "fail":
+        item["status"] = "error"
+        item["note"] = "上次执行失败：" + (h.get("detail") or "未记录原因")
+    elif h.get("detail"):
+        item["note"] = h["detail"]
+    return item
+
 def _check_news_fetch(db) -> dict:
     last = db.query(func.max(NewsItem.fetched_at)).scalar()
-    return _check("news_fetch", "资讯抓取", "每日 2 次（12:00 / 20:30）",
+    item = _check("news_fetch", "资讯抓取", "每日 2 次（12:00 / 20:30）",
                   _hours_since(last), 30,
                   last.strftime("%m-%d %H:%M") if last else "—")
+    return _apply_heartbeat(item, "news_fetch", 30)
 
 
 def _check_news_score(db) -> dict:
@@ -168,9 +196,11 @@ def _check_roundtable(db) -> dict:
 def _check_rt_review(db) -> dict:
     last_date = db.query(func.max(RtReview.date)).scalar()
     age_d = _days_since(last_date)
-    return _check("rt_review", "观点复盘", "每日 22:10",
+    item = _check("rt_review", "观点复盘", "每日 22:10",
                   None if age_d is None else age_d * 24, 96,
                   last_date or "—")
+    # 每日任务按 30h 容一次失败；没产出时靠心跳区分「没观点可复盘」与「任务挂了」
+    return _apply_heartbeat(item, "rt_review", 30)
 
 
 def _check_backup() -> dict:
