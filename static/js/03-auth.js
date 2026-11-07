@@ -70,9 +70,16 @@ function renderUserChip() {
   chip.classList.remove("hidden");
   const account = (me.email || "").split("@")[0] || me.email || "";
   const initial = (account || "?").slice(0, 1).toUpperCase();
-  chip.innerHTML = `<span class="uc-avatar" aria-hidden="true">${escapeHtml(initial)}</span>`
+  // 角色不再占一段文字宽度，收成头像右下角的盾形角标（见 .uc-role）。
+  // 角标本体就是盾牌轮廓 —— 11px 圆底里再塞图案必然糊成一团，不如让形状自己说话。
+  // 语义靠 title + aria-label 兜底；非管理员此处为空，对比本身就是信息。
+  const roleMark = me.is_admin
+    ? `<span class="uc-role" title="管理员" aria-label="管理员" role="img">`
+      + `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 1.6 3.4 5.4v6.3c0 5.3 3.6 9.9 8.6 11.1 5-1.2 8.6-5.8 8.6-11.1V5.4L12 1.6Z"/></svg></span>`
+    : ``;
+  // 头像本身是装饰性首字母，但有角色角标时不能整块 aria-hidden，否则角标语义被一并吞掉
+  chip.innerHTML = `<span class="uc-avatar"${me.is_admin ? `` : ` aria-hidden="true"`}>${escapeHtml(initial)}${roleMark}</span>`
     + `<span class="uc-name" title="${escapeHtml(me.email || "")}">${escapeHtml(account)}</span>`
-    + (me.is_admin ? `<span class="uc-badge">管理员</span>` : ``)
     + `<span class="uc-div" aria-hidden="true"></span>`
     + `<button id="btn-logout" class="uc-out" type="button" title="退出登录">退出</button>`;
   document.getElementById("btn-logout").onclick = () => { doLogout(); enterGuest(); };

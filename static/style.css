@@ -435,7 +435,7 @@ html[data-theme="light"] .theme-btn .ico-sun { display: block; }
 }
 /* 头像：取邮箱首字母。窄屏隐藏用户名后，仍能一眼看出「登录的是谁」 */
 .uc-avatar {
-  flex: none; width: 26px; height: 26px; border-radius: 50%;
+  position: relative; flex: none; width: 26px; height: 26px; border-radius: 50%;
   display: inline-flex; align-items: center; justify-content: center;
   font-size: 12px; font-weight: 600; color: #fff;
   background: linear-gradient(135deg, var(--accent), var(--accent-hover));
@@ -444,10 +444,19 @@ html[data-theme="light"] .theme-btn .ico-sun { display: block; }
   color: var(--text); font-size: 13px; max-width: 110px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.uc-badge {
-  flex: none; background: rgba(56,139,253,.14); color: var(--accent);
-  border: 1px solid rgba(56,139,253,.32); border-radius: var(--radius-pill);
-  padding: 1px 7px; font-size: 11px; line-height: 1.5; white-space: nowrap;
+/* 角色角标：管理员在头像右下角挂一枚金色小盾牌，替代原先独立占位的「管理员」文字胶囊。
+   角标本体就是盾形（无圆底、无内部图案）——11px 尺寸下圆形底＋图案只会糊成一个点，
+   靠轮廓识形才立得住。描边取胶囊底色做镂空环，才能在渐变头像上剥离出来；
+   非管理员没有这个节点，有没有就是信息。 */
+.uc-role {
+  position: absolute; right: -2px; bottom: -2px;
+  width: 13px; height: 13px; display: block;
+  color: #d9a521; line-height: 0;
+}
+.uc-role svg { width: 100%; height: 100%; display: block; }
+.uc-role svg path {
+  fill: currentColor;
+  stroke: var(--panel-2); stroke-width: 2.6; stroke-linejoin: round;
 }
 /* 角色与「退出」之间的细分隔：退出是动作，不是身份的一部分 */
 .uc-div { flex: none; width: var(--bd-w); height: 14px; background: var(--border-strong); }
@@ -545,7 +554,6 @@ html[data-theme="light"] .theme-btn .ico-sun { display: block; }
   .top-link { font-size: 13px; padding: 0 8px; }
   /* 名字挤到 84px 只会截成「tojoev…」，不如整段收掉：头像首字母 + 角色已足够识别 */
   .uc-name { display: none; }
-  .uc-badge { padding: 1px 6px; }
   /* 副标题是装饰信息，宽度不够时它会把标题挤成两行，直接收掉 */
   header .sub { display: none; }
 }
@@ -601,7 +609,8 @@ html[data-theme="light"] .theme-btn .ico-sun { display: block; }
   .user-chip { height: 32px; gap: 6px; padding: 0 3px; }
   .uc-avatar { width: 24px; height: 24px; font-size: 11px; }
   .uc-name { max-width: 72px; font-size: 12px; }
-  .uc-badge { display: none; }
+  /* 角色角标在窄屏保留（这正是它相对「管理员」文字徽章的价值），只等比缩一号 */
+  .uc-role { width: 12px; height: 12px; }
   .uc-div { height: 12px; }
   .uc-out { height: 24px; padding: 0 8px; font-size: 12px; }
 }
