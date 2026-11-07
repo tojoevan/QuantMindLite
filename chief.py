@@ -15,17 +15,27 @@
 # 四件套），之后 Gemini 初稿 → ChatGPT 反向 → Gemini 终稿，全程人工桥接复制粘贴。
 
 import json
+import logging
 from datetime import datetime
 
 from fastapi import HTTPException, Depends
 from sqlalchemy.orm import Session
-from sqlalchemy import or_
+from sqlalchemy import or_, func
 
 import newsai
 from db import (
-    ChiefGoal, ChiefSession, ChiefTurn, ChiefAction,
-    Project, RoundtablePost, RoundtableSeat, RtReview, User,
+    ChiefGoal, ChiefSession, ChiefTurn, ChiefAction, ChiefForumLink,
+    Project, RoundtablePost, RoundtableSeat, User,
+    ForumThread, ForumPost,
 )
+import rtreview
+
+logger = logging.getLogger("quant-web")
+
+# 轮次 → 中文名（与前端 09-chief.js 的 CHIEF_ROUND_CN 保持一致；
+# 论坛帖标题用它，改一侧必须同步另一侧）
+_CHIEF_ROLE_CN = {"inspect": "① 审视仓位", "ruleinspect": "① 纪律审视",
+                  "draft": "② 初稿", "review": "③ 审查", "final": "④ 终稿"}
 
 
 # ---------------------------------------------------------------- 目标配置读取
@@ -78,7 +88,12 @@ def _latest_reply(u, db, role: str, sid=None) -> str:
                                    ChiefTurn.reply_text.isnot(None),
                                    ChiefTurn.reply_text != "")
     if sid:
-        t = q.filter(ChiefTurn.session_id == sid).first()
+        # 纵深防御：带上归属过滤，防止 sid 传别人的会话时把对方答复原文内嵌进提示词
+        t = (q.join(ChiefSession, ChiefSession.id == ChiefTurn.session_id)
+              .filter(ChiefTurn.session_id == sid,
+                      or_(ChiefSession.owner_id == u.id,
+                          ChiefSession.owner_id.is_(None)))
+              .first())
         if t:
             return t.reply_text
         # 当前会话没做：顺延到用户最近一期（排除当前会话本身）
@@ -203,6 +218,8 @@ def build_material_body(u, db) -> str:
     """素材体：近期资讯（已评分去重）+ 圆桌席位结论按标的聚合。
 
     圆桌未跑过时只带资讯、不阻塞（§4.3 商议点）。
+    共识数字与圆桌页「持仓总览」共用 `rtreview.consensus_by_code`——同一份数，
+    避免提示词与 UI 两处实现漂移后对不上。
     """
     from app import _chief_rule_projects, _cn_today
 
@@ -216,33 +233,18 @@ def build_material_body(u, db) -> str:
     L.append(newsai.news_prompt_block(items or []))
 
     L.append("# 三、圆桌席位分析结论（按标的聚合：共识方向 + 分歧点）")
-    reviews = (db.query(RtReview).order_by(RtReview.date.desc()).limit(300).all())
-    if not reviews:
+    cons = rtreview.consensus_by_code(db)
+    if not cons:
         L.append("- 暂无圆桌观点数据（可先跑圆桌；本模块不影响主事调仓主线）")
         return "\n".join(L)
-    latest = reviews[0].date
-    day = [r for r in reviews if r.date == latest]
-    by_code = {}
-    for r in day:
-        by_code.setdefault(r.code, []).append(r)
-    L.append(f"（基于 {latest} 各席位观点抽取，共 {len(day)} 条判断）")
-    for code, rs in by_code.items():
-        ups = sum(1 for r in rs if r.direction == "up")
-        downs = sum(1 for r in rs if r.direction == "down")
-        holds = sum(1 for r in rs if r.direction in ("hold", "observe"))
-        if ups > downs:
-            cons = "看多/加仓"
-        elif downs > ups:
-            cons = "看空/减仓"
-        else:
-            cons = "中性 / 分歧"
-        name = rs[0].name or code
-        L.append(f"- {name}（{code}）：共识 = {cons}（看多 {ups} / 看空 {downs} / 观望 {holds}）")
-        opposite = "down" if ups >= downs else "up"
-        divs = [r for r in rs if r.direction == opposite]
-        if divs:
-            names = "、".join((d.name or code) for d in divs[:3])
-            L.append(f"    ▸ 分歧：{names} 持相反看法")
+    date_s = next(iter(cons.values()))["date"]
+    total = sum(c["total"] for c in cons.values())
+    L.append(f"（基于 {date_s} 各席位观点抽取，共 {total} 条判断）")
+    for code, c in sorted(cons.items(), key=lambda kv: kv[1]["name"]):
+        L.append(f"- {c['name']}（{code}）：共识 = {c['verdict']}"
+                 f"（看多 {c['up']} / 看空 {c['down']} / 观望 {c['hold']}）")
+        if c["divs"]:
+            L.append(f"    ▸ 分歧：{'、'.join(c['divs'])} 持相反看法")
     return "\n".join(L)
 
 
@@ -348,14 +350,149 @@ def build_prompt(round_name: str, header: str, body: str, embed: str = "") -> st
 
 # ---------------------------------------------------------------- 序列化
 
+def _holdings_fingerprint(u, db) -> str:
+    """当前持仓指纹：{code: shares} 排序 JSON（只含有持仓的标的）。
+
+    只取「代码 + 股数」：市值/成本价会随行情天天变，若计入会把正常波动误判成调仓。
+    加仓 / 减仓 / 清仓 / 新建仓 都会改变股数或标的集合 → 指纹必变。
+    """
+    from app import _chief_rule_projects      # 延迟导入，避免与 app 循环依赖
+    try:
+        ps = _chief_rule_projects(u, db) or []
+    except Exception:
+        return ""
+    fp = {}
+    for p in ps:
+        sh = float(getattr(p, "position_shares", 0) or 0)
+        if sh > 0 and getattr(p, "code", ""):
+            fp[p.code] = round(fp.get(p.code, 0.0) + sh, 4)
+    return json.dumps(fp, sort_keys=True, ensure_ascii=False)
+
+
+def _prev_session(s: ChiefSession, db: Session):
+    """同一用户的上一期 = **比本期更早**的那一期（id 更小的最近一条），没有则 None。
+
+    必须限定 id < s.id：若只写 id != s.id，倒序第一条会取到「最新的那一期」，
+    于是最早那期的「上一期」变成最新期，判定完全颠倒（#1 的上一期成了 #10）。
+    """
+    return (db.query(ChiefSession)
+            .filter(ChiefSession.id < s.id,
+                    or_(ChiefSession.owner_id == s.owner_id,
+                        ChiefSession.owner_id.is_(None)))
+            .order_by(ChiefSession.id.desc()).first())
+
+
+def _positions_unchanged(s: ChiefSession, db: Session) -> bool:
+    """上期到本期持仓**确无**变动（两期指纹都在且相等）。
+
+    只在能正面确认「没变」时才返回 True；任一指纹缺失（存量老期）一律 False——
+    无法验证就不沿用旧审视，宁可让用户重新看一眼。
+    """
+    cur = (s.holdings_json or "").strip()
+    if not cur:
+        return False
+    prev = _prev_session(s, db)
+    if not prev:
+        return False
+    pv = (prev.holdings_json or "").strip()
+    return bool(pv) and pv == cur
+
+
+def _trades_since(prev: ChiefSession, db: Session, allow_date_fallback: bool = True) -> bool:
+    """上一期建期**之后**是否发生过真实买卖（BUY/SELL，HOLD 不算调仓）。
+
+    为什么需要这条判据：纯指纹比对要求两期都存了持仓指纹，可存量老期（#1–#9）
+    建期时还没这个功能，指纹全空 → 指纹这条路判不出来。买卖记录是既有的事实，
+    不依赖后来才加的指纹，能补上这个盲区。
+
+    时间基准优先用 created_at（真实提交时间）；存量记录没有 created_at 时
+    回退用 date（用户回填的操作日）做字符串比较兜底——兜底只到「天」，同一天内分不出
+    先后，故由 allow_date_fallback 控制是否启用（默认启用）。
+    """
+    if not prev or not prev.created_at:
+        return False
+    from db import Feedback, Project
+    base_day = prev.created_at.strftime("%Y-%m-%d")
+    rows = (db.query(Feedback)
+            .join(Project, Feedback.project_id == Project.id)
+            .filter(Feedback.action.in_(("BUY", "SELL")),
+                    or_(Project.owner_id == prev.owner_id,
+                        Project.owner_id.is_(None)))
+            .all())
+    for f in rows:
+        ts = getattr(f, "created_at", None)
+        if ts:
+            if ts > prev.created_at:
+                return True
+        elif allow_date_fallback:
+            d = (f.date or "").strip()
+            # 存量无提交时间：只能按操作日近似（会漏判「补录过去日期」的情况）
+            if d and d >= base_day:
+                return True
+    return False
+
+
+def _need_reinspect(s: ChiefSession, db: Session) -> bool:
+    """上期到本期有调仓 → 第①步（审视仓位与纪律）需要重做。
+
+    两条判据取「或」，任一命中即需重做：
+      A. 两期指纹都在且不同（精确，但要求两期都有指纹）；
+      B. 上一期建期之后有新的买卖反馈（不依赖指纹，覆盖存量期缺指纹的情况）。
+    两条都判不出时才视为「无法确认」——此时不强标需重做，① 也不沿用，由用户自己决定。
+    """
+    prev = _prev_session(s, db)
+    if not prev:
+        return False
+    cur = (s.holdings_json or "").strip()
+    pv = (prev.holdings_json or "").strip()
+    if cur and pv and cur != pv:
+        return True
+    # 判据 B 的「日期兜底」只对全新会话（本期一条 turn 都没有）启用。
+    # 已开工过的老期若也用「同一天内分不出先后」的日期去判，会把用户已认可的
+    # 「#7 只做②③④、①跨期沿用算完成」翻成「需重做」——宁可不动既有行为。
+    # 有真实提交时间（created_at）的记录不受此限，任何期都精确生效。
+    turn_n = db.query(ChiefTurn).filter(ChiefTurn.session_id == s.id).count()
+    return _trades_since(prev, db, allow_date_fallback=(turn_n == 0))
+
+
+def _session_or_403(sid, u, db: Session) -> ChiefSession:
+    """按 id 取会话并**校验归属**：不是自己的一律 403。
+
+    主事会话是全站最敏感的数据（提示词原文、AI 答复、调仓决策、投资纲领），
+    早先这些端点只判「会话存在」不判「归属」，任何注册用户遍历 id 就能读到别人的
+    整期记录。owner_id 为 None 的是迁移前的公共历史期，列表接口本就对所有人可见，
+    这里保持一致，不额外拦。
+    """
+    if sid in (None, "", 0, "0"):
+        raise HTTPException(400, "缺少 session_id")
+    s = db.get(ChiefSession, sid)
+    if not s:
+        raise HTTPException(404, "会话不存在")
+    if s.owner_id is not None and s.owner_id != u.id:
+        raise HTTPException(403, "无权访问该会话")
+    return s
+
+
 def _session_out(s: ChiefSession, db: Session) -> dict:
     actions = db.query(ChiefAction).filter(ChiefAction.session_id == s.id).all()
     rb = sum(1 for a in actions if a.kind == "rebalance")
     rl = sum(1 for a in actions if a.kind == "rule")
+    turn_count = db.query(ChiefTurn).filter(ChiefTurn.session_id == s.id).count()
+    # ① 的产出是否在本期回填过（供前端做跨期继承：审视是跨会话复用的资产，
+    # 不应因为换了一期新会话就把「做过」重置成「待做」）
+    p1_roles = {t.role for t in db.query(ChiefTurn.role).filter(
+        ChiefTurn.session_id == s.id,
+        ChiefTurn.role.in_(("inspect", "ruleinspect")),
+        func.length(ChiefTurn.reply_text) > 0,
+    )}
+    has_inspect = "inspect" in p1_roles
+    has_ruleinspect = "ruleinspect" in p1_roles
     return {
         "id": s.id, "title": s.title or "", "status": s.status or "inspect",
         "created_at": s.created_at.isoformat() if s.created_at else "",
-        "rebalance_count": rb, "rule_count": rl,
+        "rebalance_count": rb, "rule_count": rl, "turn_count": turn_count,
+        "has_inspect": has_inspect, "has_ruleinspect": has_ruleinspect,
+        "need_reinspect": _need_reinspect(s, db),   # 上期到本期有调仓 → ① 需重做
     }
 
 
@@ -372,13 +509,112 @@ def _action_out(a: ChiefAction) -> dict:
 def _session_detail(s: ChiefSession, db: Session) -> dict:
     turns = db.query(ChiefTurn).filter(ChiefTurn.session_id == s.id).all()
     actions = db.query(ChiefAction).filter(ChiefAction.session_id == s.id).all()
+    tmap = {t.role: {"prompt": t.prompt_text or "", "reply": t.reply_text or ""}
+            for t in turns}
+    # ① 跨期继承：审视（inspect / ruleinspect）是跨会话复用的资产——目标配置与
+    # 四件套本就跨期持久，② 的提示词也读取它们。当期没回填过 reply 的①卡，
+    # 把同用户最近一期做过该轮的内容作为 inherited 带回，刷新后仍看得到之前编辑
+    # 保存的原文（实证：用户①存在 #5，最新会话 #7 只做②③④，刷新后两张卡全空）。
+    # 保存走 upsert 写当期，历史期数据不动；from_session 供前端标注来源。
+    inherited = {}
+    # 沿用①的两个合法场景：
+    #   ① 本期已开工过（有自己的 turn）——这期做过②③④却没做①，把跨期审视资产带回来
+    #      （实证：#7 只做②③④，① 在 #5，不继承的话两张卡全空像丢了）。
+    #   ② 全新会话但「上期到本期持仓确无变动」——仓位没变，重审没有新信息，沿用即可。
+    # 除此之外（全新 + 有调仓，或全新 + 无法确认）一律不沿用：调了仓还拿旧审视当答案
+    # 比留空更危险；无法确认时宁可让用户重新看一眼。
+    # need 前置计算：需重做时绝不沿用，否则会出现「提示要重做、卡片却给着旧答案」的矛盾。
+    need = _need_reinspect(s, db)
+    if turns or (not need and _positions_unchanged(s, db)):
+        for role in ("inspect", "ruleinspect"):
+            if tmap.get(role, {}).get("reply"):
+                continue
+            prev = (db.query(ChiefTurn)
+                    .join(ChiefSession, ChiefTurn.session_id == ChiefSession.id)
+                    .filter(ChiefTurn.role == role,
+                            func.length(ChiefTurn.reply_text) > 0,
+                            or_(ChiefSession.owner_id == s.owner_id,
+                                ChiefSession.owner_id.is_(None)))
+                    .order_by(ChiefSession.id.desc(), ChiefTurn.id.desc()).first())
+            if prev:
+                inherited[role] = {
+                    "prompt": prev.prompt_text or "",
+                    "reply": prev.reply_text or "",
+                    "from_session": prev.session_id,
+                }
     return {
         "id": s.id, "title": s.title or "", "status": s.status or "inspect",
         "created_at": s.created_at.isoformat() if s.created_at else "",
-        "turns": {t.role: {"prompt": t.prompt_text or "", "reply": t.reply_text or ""}
-                  for t in turns},
+        "turns": tmap,
+        "inherited": inherited,
+        "need_reinspect": need,                     # 上期到本期有调仓 → ① 需重做
+        "forum_links": _forum_links_for(s.id, db),
         "actions": [_action_out(a) for a in actions],
     }
+
+
+def _forum_links_for(session_id: int, db: Session) -> dict:
+    """该期各轮已同步的论坛主题帖 {role: thread_id}（供前端恢复「论坛帖子」按钮）。
+
+    锚点行存在但 thread_id 为空（同步失败过）→ 不给该 role，前端不显示按钮。
+    """
+    rows = (db.query(ChiefForumLink)
+            .filter(ChiefForumLink.session_id == session_id).all())
+    return {r.role: r.thread_id for r in rows if r.thread_id}
+
+
+def _chief_forum_title(s: ChiefSession, role: str) -> str:
+    cn = _CHIEF_ROLE_CN.get(role, role)
+    title = f"【主事】{s.title or ''} 第{s.id}期 · {cn}"
+    return title[:200]
+
+
+def _sync_chief_forum(db: Session, s: ChiefSession, role: str,
+                      content: str, user_id: int):
+    """把某轮保存的反馈同步进论坛，返回 (thread_id, 是否新增了一层)。
+
+    调用方负责 commit / 异常回滚——本函数只改 session 不提交，这样「反馈已
+    落库」与「论坛存档」可以分开对待：存档失败只记日志，不弄丢已保存的反馈
+    （与圆桌 `_sync_roundtable_forum` 同一套语义）。
+
+    一期一轮一个主题帖（锚点表 ChiefForumLink 保证）：
+      - 首次 → 建主题帖 + 首帖；
+      - 已有帖但被用户删掉 → 视为首次，重建并改写 thread_id；
+      - 内容与帖内最后一层完全一致 → 不写，避免反复点「保存」把论坛刷满；
+      - 内容有变 → 追加一层跟帖（带「第 N 次更新」标注，保留修订过程）。
+    """
+    content = content or ""
+    link = (db.query(ChiefForumLink)
+            .filter(ChiefForumLink.session_id == s.id,
+                    ChiefForumLink.role == role).first())
+    if link is None:
+        link = ChiefForumLink(session_id=s.id, role=role)
+        db.add(link)
+        db.flush()                      # 先拿锚点 id，下面 upsert 逻辑统一走它
+    t = db.get(ForumThread, link.thread_id) if link.thread_id else None
+    if t is None:
+        title = _chief_forum_title(s, role)
+        t = ForumThread(title=title, author_type="user", author_id=user_id)
+        db.add(t)
+        db.flush()                      # 先拿主题 id，再写首帖
+        db.add(ForumPost(thread_id=t.id, author_type="user",
+                         author_id=user_id, content=content))
+        link.thread_id = t.id
+        link.updates = 1
+        return t.id, True
+    title = _chief_forum_title(s, role)
+    if (t.title or "") != title:
+        t.title = title
+    last = (db.query(ForumPost).filter(ForumPost.thread_id == t.id)
+            .order_by(ForumPost.id.desc()).first())
+    if last and (last.content or "").strip() == content.strip():
+        return t.id, False
+    n = db.query(func.count(ForumPost.id)).filter(ForumPost.thread_id == t.id).scalar() or 0
+    stamp = datetime.utcnow().strftime("%Y-%m-%d %H:%M")
+    db.add(ForumPost(thread_id=t.id, author_type="user", author_id=user_id,
+                     content=f"（第 {n + 1} 次更新 · {stamp}）\n{content}"))
+    link.updates = (link.updates or 0) + 1
+    return t.id, True
 
 
 # ---------------------------------------------------------------- 规则采纳写回
@@ -420,9 +656,18 @@ def register_chief(app):
     @app.post("/api/chief/sessions")
     def chief_create_session(body: dict, u: User = Depends(get_current_user),
                              db: Session = Depends(get_db)):
-        """新建一期调控会话（状态 inspect）。title 缺省用今日日期。"""
+        """新建一期调控会话（状态 inspect）。title 缺省用今日日期。
+
+        建期即记录当期持仓指纹：与上一期指纹一比，就能判断「这两期之间有没有调仓」，
+        进而决定第①步是沿用上期的审视结论还是必须重做（见 _need_reinspect）。
+        """
         title = (body.get("title") or "").strip() or _cn_today()
         s = ChiefSession(owner_id=u.id, title=title, status="inspect")
+        try:
+            s.holdings_json = _holdings_fingerprint(u, db)
+        except Exception as e:
+            logger.warning("建期持仓指纹记录失败（不影响新建）：%s", e)
+            s.holdings_json = ""
         db.add(s); db.commit(); db.refresh(s)
         return _session_out(s, db)
 
@@ -436,9 +681,7 @@ def register_chief(app):
     @app.get("/api/chief/sessions/{sid}")
     def chief_get_session(sid: int, u: User = Depends(get_current_user),
                           db: Session = Depends(get_db)):
-        s = db.get(ChiefSession, sid)
-        if not s:
-            raise HTTPException(404, "会话不存在")
+        s = _session_or_403(sid, u, db)
         return _session_detail(s, db)
 
     @app.post("/api/chief/prompt")
@@ -455,6 +698,8 @@ def register_chief(app):
         rnd = body.get("round") or "draft"
         if rnd not in ROUND_TAIL:
             raise HTTPException(400, "round 必须为 inspect / ruleinspect / draft / review / final")
+        if sid:                                  # 装配提示词会内嵌该期已保存答复，先验归属
+            _session_or_403(sid, u, db)
         header = build_context_header(u, db, sid=sid)
         body_text = build_material_body(u, db)
         embed = ""
@@ -485,9 +730,7 @@ def register_chief(app):
         role = body.get("role") or "draft"
         if role not in ROUND_TAIL:
             raise HTTPException(400, "role 必须为 inspect / ruleinspect / draft / review / final")
-        s = db.get(ChiefSession, sid)
-        if not s:
-            raise HTTPException(404, "会话不存在")
+        s = _session_or_403(sid, u, db)
         t = (db.query(ChiefTurn)
              .filter(ChiefTurn.session_id == sid, ChiefTurn.role == role).first())
         if not t:
@@ -506,9 +749,23 @@ def register_chief(app):
         if nxt > cur:
             s.status = tgt
         db.commit(); db.refresh(t)
+        # 同步论坛存档（反馈已独立落库；存档失败只记日志、不回滚反馈）——
+        # 一期一轮一个主题帖，内容有变追加一层跟帖，没变不写（详见 _sync_chief_forum）。
+        # 反馈为空（只存了提示词）不值得发帖，跳过。
+        thread_id, forum_error = None, None
+        if (t.reply_text or "").strip():
+            try:
+                thread_id, _added = _sync_chief_forum(db, s, role, t.reply_text, u.id)
+                db.commit()
+            except Exception as e:              # 存档失败不影响已保存的反馈
+                db.rollback()
+                logger.warning("主事反馈同步论坛失败（session=%s role=%s）：%s",
+                               sid, role, e)
+                thread_id, forum_error = None, str(e)
         return {"ok": True, "role": role,
                 "turn": {"prompt": t.prompt_text, "reply": t.reply_text},
-                "status": s.status}
+                "status": s.status,
+                "forum_thread_id": thread_id, "forum_error": forum_error}
 
     @app.post("/api/chief/sessions/{sid}/actions")
     def chief_save_actions(sid: int, body: dict, u: User = Depends(get_current_user),
@@ -517,9 +774,7 @@ def register_chief(app):
 
         同一期多次提取 = 整体替换（用户会反复调整候选）。
         """
-        s = db.get(ChiefSession, sid)
-        if not s:
-            raise HTTPException(404, "会话不存在")
+        s = _session_or_403(sid, u, db)
         db.query(ChiefAction).filter(ChiefAction.session_id == sid).delete(
             synchronize_session=False)
         for it in (body.get("items") or []):
@@ -550,6 +805,7 @@ def register_chief(app):
         a = db.get(ChiefAction, aid)
         if not a:
             raise HTTPException(404, "动作行不存在")
+        _session_or_403(a.session_id, u, db)     # 动作行归属跟随其会话，防跨租户改写
         for f in ("action", "target", "new_value", "reason", "trigger", "source_quote"):
             if f in body and body[f] is not None:
                 setattr(a, f, body[f])
