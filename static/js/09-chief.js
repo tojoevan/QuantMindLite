@@ -28,13 +28,26 @@ const chiefState = {
   sessionId: null,             // 当前一期会话 id
   sessions: [],                // 历史会话列表（倒序）
   turns: {},                   // {role: {prompt, reply}}，role 见 CHIEF_ROLES
+  inherited: {},               // ① 跨期继承来的 {role: {prompt, reply, from_session}}（当期缺 reply 时）
   actions: [],                 // 已保存动作行（由 agent 提取或手动维护，前端不再自动提取）
+  histInspect: false,          // 历史任何一期是否回填过①（审视/纪律）——① 跨期继承用
+  needReinspect: false,        // 上期到本期有调仓 → ① 需重做（压过「跨期做过就算完成」）
 };
 
 // 一期会话要回填的全部角色。inspect 与 ruleinspect 同属第 ① 步的两张卡，两者平行、
 // 互不依赖（可以先审仓位也可以先审纪律）。新增 / 改名时务必同步这里——
 // 「新建会话清空」与「打开会话回填」都遍历它，漏一个就会留下上一期的旧原文。
 const CHIEF_ROLES = ["inspect", "ruleinspect", "draft", "review", "final"];
+
+// 记住「上次打开的会话」，刷新后优先恢复它，避免落到一个空的、刚新建的会话里、
+// 让已保存的反馈看起来丢失（实证：session 6 空、session 5 有内容）。
+function chiefLastSession() {
+  try { return parseInt(localStorage.getItem("chief:lastSession") || "", 10) || null; }
+  catch (e) { return null; }
+}
+function chiefPersistSession(sid) {
+  try { if (sid) localStorage.setItem("chief:lastSession", String(sid)); } catch (e) {}
+}
 
 function chiefFmtPct(v) { return v == null ? "—" : v.toFixed(1) + "%"; }
 
@@ -256,6 +269,7 @@ function renderChief() {
               <button class="btn-mini" data-gen="inspect" type="button">生成审视提示词</button>
               <button class="btn-mini chief-minor" data-copy="inspect" type="button">复制提示词</button>
               <button class="btn-mini" data-save="inspect" type="button">保存反馈</button>
+              <button class="btn-mini ghost chief-forum-link" data-forum="inspect" type="button" hidden title="保存反馈时自动同步的论坛帖（一期一轮一帖，可看修订历史）">论坛帖子</button>
             </div>
             <textarea class="chief-prompt" id="chief-prompt-inspect" placeholder="点「生成审视提示词」自动装配（持仓全景 + 风险偏好 + 素材体 + 审视指令）"></textarea>
             <textarea class="chief-reply" id="chief-reply-inspect" placeholder="在此粘贴 Gemini 的仓位审视结论，保存后作为本期 ②③④ 的依据"></textarea>
@@ -276,11 +290,10 @@ function renderChief() {
               <button class="btn-mini" data-gen="ruleinspect" type="button">生成纪律审视提示词</button>
               <button class="btn-mini chief-minor" data-copy="ruleinspect" type="button">复制提示词</button>
               <button class="btn-mini" data-save="ruleinspect" type="button">保存反馈</button>
+              <button class="btn-mini ghost chief-forum-link" data-forum="ruleinspect" type="button" hidden title="保存反馈时自动同步的论坛帖（一期一轮一帖，可看修订历史）">论坛帖子</button>
             </div>
             <textarea class="chief-prompt" id="chief-prompt-ruleinspect" placeholder="点「生成纪律审视提示词」自动装配（持仓全景 + 风险偏好 + 上一版纲领 + 素材体 + 四件套指令）"></textarea>
             <textarea class="chief-reply" id="chief-reply-ruleinspect" placeholder="在此粘贴 ChatGPT 的四件套原文（投资目标 / 投资计划 / 交易规则 / 交易纪律），保存后作为本期 ②③④ 的依据"></textarea>
-            <div class="muted chief-policy-label">已保存的纲领</div>
-            <div id="chief-policy-render" class="md-body"></div>
           </div>
           <div class="chief-sub">
             <h4>风险偏好 / 约束 <span class="muted">自由文本约束 · 换仓开关</span></h4>
@@ -317,6 +330,7 @@ function renderChief() {
             <button class="btn-mini" data-gen="draft" type="button">生成提示词</button>
             <button class="btn-mini chief-minor" data-copy="draft" type="button">复制提示词</button>
             <button class="btn-mini" data-save="draft" type="button">保存答复</button>
+            <button class="btn-mini ghost chief-forum-link" data-forum="draft" type="button" hidden title="保存反馈时自动同步的论坛帖（一期一轮一帖，可看修订历史）">论坛帖子</button>
           </div>
           <textarea class="chief-prompt" id="chief-prompt-draft" placeholder="点「生成提示词」自动装配（上下文头 + 素材体 + 指令尾）；也可手动粘贴/微调"></textarea>
           <textarea class="chief-reply" id="chief-reply-draft" placeholder="在此粘贴 Gemini 初稿原文，点「保存答复」留档"></textarea>
@@ -328,6 +342,7 @@ function renderChief() {
             <button class="btn-mini" data-gen="review" type="button">内嵌初稿生成</button>
             <button class="btn-mini chief-minor" data-copy="review" type="button">复制提示词</button>
             <button class="btn-mini" data-save="review" type="button">保存答复</button>
+            <button class="btn-mini ghost chief-forum-link" data-forum="review" type="button" hidden title="保存反馈时自动同步的论坛帖（一期一轮一帖，可看修订历史）">论坛帖子</button>
           </div>
           <textarea class="chief-prompt" id="chief-prompt-review" placeholder="自动内嵌 ② 初稿原文 + 反向审查指令"></textarea>
           <textarea class="chief-reply" id="chief-reply-review" placeholder="在此粘贴 ChatGPT 审查意见原文，点「保存答复」留档"></textarea>
@@ -339,23 +354,10 @@ function renderChief() {
             <button class="btn-mini" data-gen="final" type="button">内嵌审查生成</button>
             <button class="btn-mini chief-minor" data-copy="final" type="button">复制提示词</button>
             <button class="btn-mini" data-save="final" type="button">保存答复</button>
+            <button class="btn-mini ghost chief-forum-link" data-forum="final" type="button" hidden title="保存反馈时自动同步的论坛帖（一期一轮一帖，可看修订历史）">论坛帖子</button>
           </div>
           <textarea class="chief-prompt" id="chief-prompt-final" placeholder="自动内嵌 ③ 审查意见 + 终稿指令（须显式说明采纳/未采纳哪些审查意见）"></textarea>
           <textarea class="chief-reply" id="chief-reply-final" placeholder="在此粘贴 Gemini 终稿原文（执行依据）"></textarea>
-        </div>
-
-        <div class="chief-sub" id="chief-step-exec">
-          <h4>⑤ 执行跟踪</h4>
-          <div class="chief-track">
-            <div class="chief-track-left">
-              <div class="muted">终稿原文（执行依据）</div>
-              <div id="chief-final-render" class="md-body"></div>
-            </div>
-            <div class="chief-track-right">
-              <div class="muted">动作行（调仓组 / 规则组，由 agent 提取或手动维护）</div>
-              <div id="chief-actions"></div>
-            </div>
-          </div>
         </div>
 
         <div class="chief-history">
@@ -380,12 +382,38 @@ function renderChief() {
     b.onclick = () => chiefCopyPrompt(b.getAttribute("data-copy")));
   document.querySelectorAll("[data-save]").forEach(b =>
     b.onclick = () => chiefSaveReply(b.getAttribute("data-save")));
+  document.querySelectorAll("[data-forum]").forEach(b =>
+    b.onclick = () => chiefOpenForumThread(b.getAttribute("data-forum")));
   const ht = document.getElementById("chief-history-toggle");
   if (ht) ht.onclick = chiefToggleHistory;
 
+  // 主事编辑框自动撑高：#main 不会被重建，故一次性挂委托监听即可
+  if (main && !main.__chiefTaBound) {
+    main.addEventListener("input", (e) => {
+      if (e.target && e.target.matches("textarea.chief-prompt, textarea.chief-reply"))
+        chiefAutoGrow(e.target);
+    });
+    main.__chiefTaBound = true;
+  }
+  chiefAutoGrowAll();   // 空框回到统一 min-height
   chiefLoadGoals();
   chiefLoadNews();
   chiefLoadSessions();
+}
+
+// 编辑框随内容撑高：尊重 CSS 的 min-height / max-height，内容超过 max-height 才内部滚动
+function chiefAutoGrow(ta) {
+  if (!ta) return;
+  const cs = getComputedStyle(ta);
+  const min = parseFloat(cs.minHeight) || 0;
+  const max = parseFloat(cs.maxHeight) || Infinity;
+  ta.style.height = "auto";
+  const want = Math.min(Math.max(ta.scrollHeight, min), max);
+  ta.style.height = want + "px";
+}
+function chiefAutoGrowAll() {
+  document.querySelectorAll("textarea.chief-prompt, textarea.chief-reply")
+    .forEach(chiefAutoGrow);
 }
 
 // =====================================================================
@@ -425,22 +453,31 @@ async function chiefNewSession() {
   try {
     const r = await API("POST", "/api/chief/sessions", {});
     chiefState.sessionId = r.id;
+    chiefPersistSession(r.id);                 // 新建后记住，刷新恢复这一期
     chiefState.sessions = [r].concat(chiefState.sessions);
     chiefState.actions = [];                 // 新会话无动作行
     // 必须一并清空上一期的三轮与输入框：否则旧原文留在框里会被误保存，
     // 且新建的这一期会被进度条误判为「全部已完成」。
     chiefState.turns = {};
+    chiefState.inherited = {};               // 新一期不继承①展示（继承只发生在「打开历史期」时）
     for (const role of CHIEF_ROLES) {
       const p = document.getElementById("chief-prompt-" + role);
       const rp = document.getElementById("chief-reply-" + role);
+      const st = document.getElementById("chief-" + role + "-status");
       if (p) p.value = "";
       if (rp) rp.value = "";
+      chiefAutoGrow(p); chiefAutoGrow(rp);   // 新一期清空后回到统一 min-height
+      if (st) st.textContent = "";           // 清掉上期的「继承自 #N 期」标注
     }
-    chiefRenderFinalReply();
-    chiefRenderPolicy();                     // 四件套渲染区同步清空
+    chiefHideAllForumLinks();                // 新一期没有任何已同步的论坛帖
+    chiefState.needReinspect = !!r.need_reinspect;   // 建期时后端已比对两期持仓指纹
     chiefUpdateSessionBar();
-    chiefRenderActions();                    // 渲染空态，避免右栏永久空白
-    showToast("已新建一期会话");
+    // 清空后立刻拉一次详情，让**后端**决定①是否沿用：
+    // 持仓没变 → 带回上期审视结论（省一次重审）；有调仓或无法确认 → 两张卡保持空白。
+    await chiefLoadSessionDetail(r.id);
+    showToast(r.need_reinspect
+      ? "已新建一期 · 上期至今持仓有调整，① 需重新审视"
+      : "已新建一期会话");
   } catch (e) {
     showToast("新建失败：" + (e.message || e));
   }
@@ -450,44 +487,72 @@ async function chiefLoadSessions() {
   try {
     const r = await API("GET", "/api/chief/sessions");
     chiefState.sessions = (r && r.items) || [];
+    // ① 跨期继承：审视（inspect/ruleinspect）是跨会话复用的资产——② 的提示词本就读取
+    // 跨期持久的 chief_goals。所以历史任何一期回填过①，① 就应算已完成，
+    // 不能因为换了一期新会话（如 #7 只做②③④）就把「做过」重置成「待做」。
+    chiefState.histInspect = chiefState.sessions
+      .some(s => s.has_inspect || s.has_ruleinspect);
     if (chiefState.sessions.length) {
-      await chiefLoadSessionDetail(chiefState.sessions[0].id);  // 默认载入最新一期
+      // 默认载入：优先恢复上次打开的那一期（localStorage）；否则载入「最新且有内容」的一期，
+      // 避免被一个空的、刚新建的会话挡住、让已保存的反馈看起来丢失。
+      const ids = chiefState.sessions.map(s => s.id);
+      const last = chiefLastSession();
+      const target = (last && ids.includes(last))
+        ? last
+        : (chiefState.sessions.find(s => (s.turn_count || 0) > 0) || chiefState.sessions[0]).id;
+      await chiefLoadSessionDetail(target);
     } else {
       chiefState.sessionId = null;
       chiefUpdateSessionBar();
-      chiefRenderPolicy();
-      chiefRenderFinalReply();
     }
   } catch (e) { /* 不影响主流程 */ }
 }
 
 async function chiefLoadSessionDetail(sid) {
   try {
+    chiefPersistSession(sid);                 // 记住当前会话，刷新后优先恢复
     const r = await API("GET", "/api/chief/sessions/" + sid);
     chiefState.turns = (r && r.turns) || {};
+    chiefState.inherited = (r && r.inherited) || {};
+    chiefState.needReinspect = !!(r && r.need_reinspect);   // 上期→本期有调仓则①需重做
     chiefState.actions = (r && r.actions) || [];
     for (const role of CHIEF_ROLES) {
       const p = document.getElementById("chief-prompt-" + role);
       const rp = document.getElementById("chief-reply-" + role);
-      if (p && chiefState.turns[role]) p.value = chiefState.turns[role].prompt || "";
-      if (rp && chiefState.turns[role]) rp.value = chiefState.turns[role].reply || "";
+      // 字段级合并：当期有的字段优先，缺的字段用①跨期继承的内容补齐——
+      // 否则打开一期没做过①的新会话（如只做②③④的 #7）时，两张卡全空，
+      // 用户之前编辑保存的审视原文像丢了一样（实证：内容都在 #5，并没丢）。
+      const own = chiefState.turns[role];
+      const inh = chiefState.inherited[role];
+      if (p) p.value = (own && own.prompt) || (inh && inh.prompt) || "";
+      if (rp) rp.value = (own && own.reply) || (inh && inh.reply) || "";
+      chiefAutoGrow(p); chiefAutoGrow(rp);   // 回填长原文时立即撑高，避免滚轮被框劫持
     }
+    // 继承来源标注：让用户知道框里是上期的内容、保存后会写入本期（不留悬念）
+    for (const role of CHIEF_ROLES) {
+      const el = document.getElementById("chief-" + role + "-status");
+      const inh = chiefState.inherited[role];
+      const ownReply = (chiefState.turns[role] || {}).reply;
+      if (el) el.textContent = (!ownReply && inh)
+        ? `（继承自 #${inh.from_session} 期 · 保存后写入本期）` : "";
+    }
+    // 恢复各轮的「论坛帖子」按钮（刷新后仍在；锚点有 thread_id 才显示）
+    const links = (r && r.forum_links) || {};
+    for (const role of CHIEF_ROLES) chiefShowForumLink(role, links[role]);
     chiefUpdateSessionBar();
-    chiefRenderFinalReply();
-    chiefRenderPolicy();
-    chiefRenderActions();
   } catch (e) { /* ignore */ }
 }
 
-// ---------- 本期工作流进度条（五步，状态由现有数据推导，不新增接口） ----------
+// ---------- 本期工作流进度条（四步，状态由现有数据推导，不新增接口） ----------
 // 由来：生产库实证「3 期会话 0 期走完」——最大短板不是功能缺，而是用户看不出下一步该做什么。
-// 每步状态只依赖 chiefState.turns / actions / sessionId，故轮次保存后刷新即可，无需后端配合。
+// 每步状态只依赖 chiefState.turns / histInspect / sessionId，故轮次保存后刷新即可，无需后端配合。
+// 原第⑤步「执行跟踪」已于 2026-10-23 移除：动作行面板先被删（chief-track-right）、
+// 生产库 0 条 chief_actions、前端无创建入口 → 该步永远显示「待做」，纯噪音。
 const CHIEF_STEPS = [
   { key: "inspect", label: "① 审视仓位与纪律", hint: "Gemini 审盘 + ChatGPT 出四件套" },
   { key: "draft",   label: "② 初稿",     hint: "生成提示词 → Gemini" },
   { key: "review",  label: "③ 审查",     hint: "反向质疑 → ChatGPT" },
   { key: "final",   label: "④ 终稿",     hint: "定稿 → Gemini" },
-  { key: "exec",    label: "⑤ 执行跟踪", hint: "动作行 → 下单回填" },
 ];
 
 // 单轮三态：已存答复=done / 只生成了提示词=doing（等粘贴回来）/ 没动过=todo
@@ -512,16 +577,19 @@ function chiefMergeState(roles) {
 }
 
 function chiefStepStates() {
-  const acts = chiefState.actions || [];
   const st = {};
   // ① 由两张平行的卡组成：inspect（Gemini 审仓位）+ ruleinspect（ChatGPT 审纪律→四件套）。
-  // 两张都回填了才算 done——只做一半时 ② 就缺一半依据。
+  // 两张任一回填即算本步有产出；本期没做但历史任何一期做过时跨期继承为 done
+  // （审视是跨会话资产，换一期新会话不该把它重置成「待做」）。
   st.inspect = chiefMergeState(["inspect", "ruleinspect"]);
+  const ownDone = st.inspect === "done";      // 本期自己回填过① → 无论如何算完成
+  // 有调仓且本期还没重做 → ① 打回待做（压过下面的跨期继承）。
+  // 顺序要紧：ownDone 优先，否则用户重做完了还会一直显示「待做」。
+  if (chiefState.needReinspect && !ownDone) st.inspect = "todo";
+  else if (!ownDone && chiefState.histInspect) st.inspect = "done";
   st.draft = chiefTurnState("draft");
   st.review = chiefTurnState("review");
   st.final = chiefTurnState("final");
-  // ⑤ 执行：无动作行=todo；有且全部完成=done；有未完成=doing
-  st.exec = !acts.length ? "todo" : (acts.every(a => a.status === "done") ? "done" : "doing");
   return st;
 }
 
@@ -537,13 +605,16 @@ function chiefRenderStepper() {
   box.innerHTML = CHIEF_STEPS.map((s, i) => {
     const v = st[s.key];
     const isCur = s.key === cur;
+    // ① 在「上期至今有调仓」时换一句更具体的提示，说清为什么又要重做
+    const hint = (s.key === "inspect" && chiefState.needReinspect)
+      ? "上期至今持仓有调整，需重新审视" : s.hint;
     // 内容与位置必须分开表达：原先「当前步」一律显示「进行中」，可用户一步未动
     // 看着像已在途。现改为：内容状态看 v，位置用橙色边框 + 「下一步」标签。
     const tag = v === "done" ? "已完成"
       : (v === "doing" ? "进行中" : (isCur ? "下一步" : "待做"));
-    return `<div class="chief-step state-${v}${isCur ? " is-cur" : ""}" data-step="${s.key}" title="${escapeHtml(s.hint)} · 点击定位">
+    return `<div class="chief-step state-${v}${isCur ? " is-cur" : ""}" data-step="${s.key}" title="${escapeHtml(hint)} · 点击定位">
       <span class="chief-step-dot">${v === "done" ? "✓" : i + 1}</span>
-      <span class="chief-step-body"><b>${s.label}</b><span class="muted">${tag} · ${escapeHtml(s.hint)}</span></span>
+      <span class="chief-step-body"><b>${s.label}</b><span class="muted">${tag} · ${escapeHtml(hint)}</span></span>
     </div>`;
   }).join("");
   box.querySelectorAll("[data-step]").forEach(el =>
@@ -595,6 +666,7 @@ async function chiefGenPrompt(round) {
       { session_id: chiefState.sessionId, round });
     const ta = document.getElementById("chief-prompt-" + round);
     if (ta) ta.value = (r && r.prompt) || "";
+    chiefAutoGrow(ta);   // 生成的提示词往往很长，立即撑高避免内部滚动
     // 同步进 chiefState：进度条靠它判断「已生成 vs 已回填」，不同步则①永远亮不起来
     const prev0 = chiefState.turns[round] || {};
     chiefState.turns[round] = { prompt: (r && r.prompt) || "", reply: prev0.reply || "" };
@@ -643,10 +715,12 @@ async function chiefSaveReply(round) {
       if (s) s.status = r.status;
     }
     chiefState.turns[round] = { prompt: promptText, reply };
-    if (round === "final") chiefRenderFinalReply();
-    if (round === "ruleinspect") chiefRenderPolicy();
+    chiefShowForumLink(round, r && r.forum_thread_id);
     chiefUpdateSessionBar();
-    showToast(`${CHIEF_ROUND_CN[round] || round}答复已保存`);
+    const savedMsg = `${CHIEF_ROUND_CN[round] || round}答复已保存`;
+    // 同步失败不覆盖「已保存」的事实：反馈已落库，只是论坛没有存档帖
+    if (r && r.forum_error) showToast(savedMsg + "（论坛同步失败，不影响保存）");
+    else showToast(savedMsg);
   } catch (e) {
     showToast("保存失败：" + (e.message || e));
   } finally {
@@ -654,75 +728,29 @@ async function chiefSaveReply(round) {
   }
 }
 
-function chiefRenderFinalReply() {
-  const el = document.getElementById("chief-final-render");
-  if (!el) return;
-  const reply = (chiefState.turns.final && chiefState.turns.final.reply) || "";
-  el.innerHTML = reply
-    ? mdRender(reply)
-    : '<span class="muted">尚未保存终稿（在 ④ 粘贴并保存）</span>';
+// ---------- 论坛帖同步入口（保存反馈时自动建/更新帖，这里只负责跳转）----------
+// 语义与圆桌「查看存档」一致：建档是保存时自动完成的，按钮只是直达入口。
+// 一期一轮一个主题帖，内容有变在帖内追加一层跟帖（保留修订过程）。
+function chiefShowForumLink(round, tid) {
+  const btn = document.querySelector(`[data-forum="${round}"]`);
+  if (!btn) return;
+  if (!tid) { btn.hidden = true; btn.removeAttribute("data-tid"); return; }
+  btn.hidden = false;
+  btn.setAttribute("data-tid", tid);
 }
 
-function chiefRenderPolicy() {
-  const el = document.getElementById("chief-policy-render");
-  if (!el) return;
-  const reply = (chiefState.turns.ruleinspect && chiefState.turns.ruleinspect.reply) || "";
-  el.innerHTML = reply
-    ? mdRender(reply)
-    : '<span class="muted">尚未保存纲领（在上方粘贴 ChatGPT 的四件套原文）</span>';
+function chiefHideAllForumLinks() {
+  document.querySelectorAll("[data-forum]").forEach(b => {
+    b.hidden = true;
+    b.removeAttribute("data-tid");
+  });
 }
 
-// ---------- C2/C3：动作行标注 + 规则采纳写回 ----------
-function chiefRenderActions() {
-  const el = document.getElementById("chief-actions");
-  if (!el) return;
-  const acts = chiefState.actions || [];
-  if (!acts.length) {
-    el.innerHTML = '<span class="muted">暂无动作行（调仓依据直接看左侧终稿原文；动作行由 agent 提取或手动维护）</span>';
-    return;
-  }
-  const rb = acts.filter(a => a.kind !== "rule");
-  const rl = acts.filter(a => a.kind === "rule");
-  const rbHtml = rb.length ? rb.map(chiefActRowHtml).join("") : '<div class="muted">（无调仓动作）</div>';
-  const rlHtml = rl.length ? rl.map(chiefActRowHtml).join("") : '<div class="muted">（无规则变更）</div>';
-  el.innerHTML =
-    `<div class="chief-act-group">调仓组（计划 / 部分 / 已完成 / 取消）</div>${rbHtml}` +
-    `<div class="chief-act-group">规则组（采纳 → 立即写回目标配置并留痕）</div>${rlHtml}`;
-  el.querySelectorAll("[data-act-id]").forEach(sel =>
-    sel.onchange = () => chiefUpdateAction(+sel.getAttribute("data-act-id"),
-      sel.value, sel.getAttribute("data-field")));
-  el.querySelectorAll(".chief-act-w").forEach(inp =>
-    inp.onchange = () => chiefUpdateAction(+inp.getAttribute("data-act-id"),
-      inp.value, inp.getAttribute("data-field")));
-}
-
-function chiefActRowHtml(a) {
-  const isRule = a.kind === "rule";
-  const opts = isRule
-    ? [["adopted", "采纳"], ["rejected", "未采纳"]]
-    : [["planned", "计划"], ["partial", "部分"], ["done", "已完成"], ["canceled", "取消"]];
-  const sel = `<select class="chief-act-status" data-act-id="${a.id}" data-field="status">` +
-    opts.map(o => `<option value="${o[0]}"${a.status === o[0] ? " selected" : ""}>${o[1]}</option>`).join("") +
-    `</select>`;
-  const weight = isRule
-    ? `新值 <input class="chief-act-w" data-act-id="${a.id}" data-field="new_value" value="${escapeHtml(a.new_value || "")}" size="6">%`
-    : `目标 <input class="chief-act-w" data-act-id="${a.id}" data-field="target_weight" value="${escapeHtml(a.target_weight != null ? a.target_weight : "")}" size="6">%`;
-  return `<div class="chief-act-row">
-    <span class="chief-act-action">${escapeHtml(a.action || "")}</span>
-    <span class="chief-act-target">${escapeHtml(a.target || "")}</span>
-    ${weight} ${sel}
-  </div>`;
-}
-
-async function chiefUpdateAction(id, val, field) {
-  try {
-    await API("PATCH", "/api/chief/actions/" + id, { [field]: val });
-    await chiefLoadSessionDetail(chiefState.sessionId);  // 刷新（规则采纳会写回 chief_goals）
-    if (field === "status" && val === "adopted") showToast("规则已采纳并写回目标配置");
-    else showToast("已更新");
-  } catch (e) {
-    showToast("更新失败：" + (e.message || e));
-  }
+async function chiefOpenForumThread(round) {
+  const btn = document.querySelector(`[data-forum="${round}"]`);
+  const tid = btn && parseInt(btn.getAttribute("data-tid") || "", 10);
+  if (!tid) return;
+  await showView("forum", tid);   // 直接以详情态进论坛（hash #/forum/<id>，可刷新/后退）
 }
 
 // ---------- D1：历史会话 ----------

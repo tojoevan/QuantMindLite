@@ -11,7 +11,7 @@
   <script>
     (function(){ try { if (localStorage.getItem('qw_theme') === 'light') document.documentElement.dataset.theme = 'light'; } catch(e){} })();
   </script>
-  <link rel="stylesheet" href="/style.css?v=90" />
+  <link rel="stylesheet" href="/style.css?v=96" />
   <script src="/vendor/echarts.min.js?v=27"></script>
   <script src="/vendor/marked.min.js?v=1"></script>
   <script src="/vendor/purify.min.js?v=1"></script>
@@ -28,6 +28,7 @@
       <a id="btn-roundtable" class="top-link" data-nav="roundtable">圆桌</a>
       <a id="btn-forum" class="top-link" data-nav="forum">论坛</a>
       <a id="btn-dashboard" class="top-link" data-nav="dashboard">交易</a>
+      <a id="btn-watchlist" class="top-link" data-nav="watchlist">自选</a>
       <a id="btn-chief" class="top-link" data-nav="chief">主事</a>
       <a id="nav-users" class="top-link hidden" data-nav="users">设置</a>
       <a id="btn-about" class="top-link" data-nav="about">关于</a>
@@ -54,6 +55,7 @@
       <a id="drawer-roundtable" class="side-link" data-nav="roundtable">圆桌</a>
       <a id="drawer-forum" class="side-link" data-nav="forum">论坛</a>
       <a id="drawer-dashboard" class="side-link" data-nav="dashboard">交易</a>
+      <a id="drawer-watchlist" class="side-link" data-nav="watchlist">自选</a>
       <a id="drawer-chief" class="side-link" data-nav="chief">主事</a>
       <a id="drawer-users" class="side-link hidden" data-nav="users">设置</a>
       <a id="drawer-about" class="side-link" data-nav="about">关于</a>
@@ -150,10 +152,11 @@
   <script src="/js/02-dashboard.js?v=62"></script>
   <script src="/js/03-auth.js?v=61"></script>
   <script src="/js/04-about-users.js?v=67"></script>
-  <script src="/js/05-roundtable.js?v=82"></script>
-  <script src="/js/06-pages.js?v=65"></script>
+  <script src="/js/05-roundtable.js?v=86"></script>
+  <script src="/js/06-pages.js?v=67"></script>
   <script src="/js/07-forum.js?v=67"></script>
   <script src="/js/08-news.js?v=75"></script>
-  <script src="/js/09-chief.js?v=17"></script>
+  <script src="/js/09-chief.js?v=25"></script>
+  <script src="/js/10-watchlist.js?v=10"></script>
 </body>
 </html>

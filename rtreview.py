@@ -366,6 +366,56 @@ def daily(db, conf: dict, log=print) -> dict:
 
 
 # ---------------- 3) 统计（消费方：面板 / 徽标） ----------------
+def consensus_by_code(db) -> dict:
+    """按标的聚合各席位的方向共识（主事提示词与圆桌持仓总览**共用同一份数**）。
+
+    返回 {归一化code: {date, name, up, down, hold, total, verdict, divs}}。
+
+    ⚠️ 只统计「最近一个有数据的观点日」，**不是多日累计**——单日口径才对应
+    「各席位当下怎么看」；跨日叠加会把陈旧观点混进当前共识。
+
+    ⚠️ key 是 `newsai.norm_code()` 归一化后的代码，调用方（持仓表 / 提示词）
+    **必须同样过 norm_code 再查**。实测线上 13 个标的里就有 1 个格式不一致：
+    持仓表 `600221.SH` vs 复盘表 `600221`，不过归一化会让该标的静默丢失。
+
+    direction 语义：up=看多 / down=看空 / hold=维持 / observe=提及未给方向。
+    面板口径把 hold 与 observe 合并展示为「观望」（两者都不构成方向性动作）。
+    """
+    rows = db.query(RtReview).order_by(RtReview.date.desc()).all()
+    if not rows:
+        return {}
+    latest = rows[0].date
+    day = [r for r in rows if r.date == latest]
+    seats = {s.id: (s.name or "") for s in db.query(RoundtableSeat).all()}
+    by_code = {}
+    for r in day:
+        by_code.setdefault(r.code, []).append(r)
+    out = {}
+    for code, rs in by_code.items():
+        ups = sum(1 for r in rs if r.direction == "up")
+        downs = sum(1 for r in rs if r.direction == "down")
+        holds = sum(1 for r in rs if r.direction in ("hold", "observe"))
+        if ups > downs:
+            verdict = "看多"
+        elif downs > ups:
+            verdict = "看空"
+        elif ups or downs:
+            verdict = "分歧"
+        else:
+            verdict = "全观望"
+        # 分歧方席位名（原实现取 r.name，那是**标的**名不是席位名，
+        # 拼出来的「分歧：XX 持相反看法」是同一只票名重复，语义错）。
+        opposite = "down" if ups >= downs else "up"
+        divs = [seats.get(r.seat_id, "") for r in rs
+                if r.direction == opposite and seats.get(r.seat_id, "")]
+        out[norm_code(code)] = {
+            "date": latest, "name": rs[0].name or code,
+            "up": ups, "down": downs, "hold": holds,
+            "total": len(rs), "verdict": verdict, "divs": divs[:3],
+        }
+    return out
+
+
 def seat_stats(db, days: int = REVIEW_DAYS) -> list:
     """各席位命中率（主口径 ACTIVE，有效样本 = hit+miss）。"""
     start = _days_ago(days)

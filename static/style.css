@@ -438,6 +438,7 @@ th { color: var(--muted); font-weight: 600; }
 .rt-head { display: flex; align-items: flex-start; gap: 14px; flex-wrap: wrap; margin-bottom: 18px; }
 .rt-head h1 { font-size: 24px; margin: 0 0 4px; }
 .rt-sub { color: var(--muted); font-size: 13px; margin: 0; }
+.rt-date-sel { font-size: 13px; padding: 2px 6px; margin-left: 4px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel-2); color: var(--text); }
 .rt-head-actions { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; }
 
 .rt-indices { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
@@ -1358,7 +1359,7 @@ td.chief-dev { font-variant-numeric: tabular-nums; }
 /* ===== v2 主事工作台：会话条 / 三轮 / 动作行 / 历史 ===== */
 .chief-sessionbar { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
 
-/* 本期工作流进度条（五步，状态由轮次/动作行推导；点击定位到对应区块） */
+/* 本期工作流进度条（四步，状态由轮次推导；点击定位到对应区块） */
 .chief-steps { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
 .chief-step {
   flex: 1 1 160px; display: flex; align-items: center; gap: 8px;
@@ -1394,9 +1395,12 @@ td.chief-dev { font-variant-numeric: tabular-nums; }
   width: 100%; box-sizing: border-box;
   font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.5;
   padding: 8px; border: 1px solid var(--border); border-radius: 6px; resize: vertical;
+  /* 统一初始高度：提示词框与反馈框一致；内容少时随内容撑高（页面正常滚动），
+     只有超过 60vh 的长文才内部滚动，避免滚轮被框「劫持」只滚框内 */
+  min-height: 200px; max-height: 60vh; overflow-y: auto;
 }
-.chief-prompt { height: 220px; background: #fafafa; }
-.chief-reply { height: 140px; margin-top: 8px; }
+.chief-prompt { background: #fafafa; }
+.chief-reply { margin-top: 8px; }
 .chief-news {
   max-height: 220px; overflow: auto; border: 1px solid var(--border);
   border-radius: 6px; padding: 8px; background: #fcfcfc;
@@ -1407,15 +1411,6 @@ td.chief-dev { font-variant-numeric: tabular-nums; }
 }
 .chief-news-star { color: #e8a100; }
 .chief-news-title { font-weight: 600; }
-.chief-track { display: flex; gap: 16px; flex-wrap: wrap; }
-.chief-track-left, .chief-track-right { flex: 1; min-width: 280px; }
-.chief-act-group { font-weight: 700; margin: 12px 0 4px; }
-.chief-act-row {
-  display: flex; gap: 6px; align-items: center; padding: 4px 0;
-  flex-wrap: wrap; border-bottom: 1px dashed var(--border);
-}
-.chief-act-action, .chief-act-target { min-width: 56px; }
-.chief-act-w { width: 64px; }
 .chief-history { margin-top: 12px; border-top: 1px solid var(--border); padding-top: 8px; }
 .chief-collapse { cursor: pointer; user-select: none; }
 .chief-hist-item {
@@ -1423,3 +1418,36 @@ td.chief-dev { font-variant-numeric: tabular-nums; }
   border-bottom: 1px dashed var(--border);
 }
 .chief-hist-title { font-weight: 600; }
+
+/* ===== 自选关注页（watchlist）===== */
+.wl-ops { white-space: nowrap; }
+.wl-ops .btn-mini { margin-right: 6px; }
+.wl-note-cell .link-edit { margin-left: 8px; font-size: 12px; }
+.wl-note-input { width: 100%; }
+
+/* 「实际行情」面板折叠：复用 AI 席位折叠按钮的视觉语言——
+   用 CSS 三角（::before 边框画法，不受字体回退影响，任何 DPI 都清晰）替代 ▸/▾ 字形，
+   配描边小方块按钮（悬停描边加深 + 浅底），折叠态箭头朝右、展开态朝下。
+   折叠态靠父级 .wl-collapsed 切换，默认带该 class（实际行情默认折叠）。 */
+.wl-collapse-head { cursor: pointer; user-select: none; }
+.wl-collapse-head:hover .wl-caret { color: var(--text); border-color: var(--border-strong); }
+.wl-collapse-title { display: inline-flex; align-items: center; gap: 0; }
+.wl-caret {
+  font: inherit; width: 19px; height: 19px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+  margin-right: 8px; border: 1px solid var(--border); border-radius: 5px;
+  background: transparent; color: var(--muted); cursor: pointer;
+}
+.wl-caret::before {
+  content: ""; width: 0; height: 0;
+  border-left: 5px solid currentColor;
+  border-top: 4px solid transparent; border-bottom: 4px solid transparent;
+  transform: rotate(90deg);                 /* 展开态：箭头朝下 */
+  transition: transform .15s ease;
+}
+.wl-collapsed .wl-caret::before { transform: rotate(0deg); }   /* 折叠态：箭头朝右 */
+.wl-caret:hover { color: var(--text); border-color: var(--border-strong); background: var(--subtle-bg); }
+.wl-collapse-body { display: block; }
+.wl-collapsed .wl-collapse-body { display: none; }
+/* 折叠态去掉标题下边距，让面板收成一条紧凑的标题栏 */
+.wl-collapsed .wl-collapse-head { margin-bottom: 0; }

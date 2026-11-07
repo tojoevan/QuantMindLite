@@ -41,7 +41,7 @@ const RT_MODES = {
   mcp:    { label: "MCP 待接", cls: "mode-mcp" },
 };
 function rtModeInfo(m) { return RT_MODES[m] || RT_MODES.manual; }
-let rtState = { date: null, snap: null, seats: [], styles: [], posts: {}, settings: null, history: null, admin: false, llmStats: null, analysis: null };
+let rtState = { date: null, snap: null, seats: [], styles: [], posts: {}, settings: null, history: null, admin: false, llmStats: null, analysis: null, calendar: [] };
 const rtAdmin = () => !!(me && me.is_admin);
 
 // P7：首页已改为「资讯工作台」，圆桌是二级页。
@@ -58,7 +58,7 @@ async function renderRoundtable() {
       <div class="rt-head">
         <div>
           <h1>圆桌讨论</h1>
-          <p class="rt-sub">多个 AI 席位基于今日大盘与你的持仓独立给出建议 · <span id="rt-date">加载中…</span></p>
+          <p class="rt-sub">多个 AI 席位基于大盘与你的持仓独立给出建议 · 查看 <select id="rt-date-picker" class="rt-date-sel"></select></p>
         </div>
         <div class="rt-head-actions">
           <button class="btn-mini ghost" id="rt-manage-toggle">席位管理</button>
@@ -80,7 +80,7 @@ async function renderRoundtable() {
       <div class="panel">
         <h3>持仓总览 <span class="muted" id="rt-holdings-count"></span><button class="btn-mini ghost" id="rt-holdings-toggle">收起</button></h3>
         <div id="rt-holdings-body">
-          <div class="table-wrap"><table id="rt-holdings"><thead><tr><th>标的</th><th>最新价</th><th>市值(元)</th><th>收益率</th><th>今日</th><th>系统建议</th></tr></thead><tbody></tbody></table></div>
+          <div class="table-wrap"><table id="rt-holdings"><thead><tr><th>标的</th><th>最新价</th><th>市值(元)</th><th>收益率</th><th>今日</th><th>系统建议</th><th title="圆桌各 AI 席位对同一标的的方向判断聚合（看多/看空/观望），只反映最近一个观点日，非实时">AI 席位共识</th></tr></thead><tbody></tbody></table></div>
         </div>
       </div>
       <div class="panel" id="rt-history-panel">
@@ -216,25 +216,36 @@ async function renderRoundtable() {
 
 async function rtLoadAll() {
   try {
-    const [seats, posts, snap, hist, review, analysis] = await Promise.all([
+    const [seats, calendar, snap, hist, review] = await Promise.all([
       API("GET", "/api/roundtable/seats"),
-      API("GET", "/api/roundtable/posts"),
+      API("GET", "/api/roundtable/posts/calendar"),
       API("GET", "/api/roundtable/snapshot"),
       API("GET", "/api/roundtable/history").catch(() => null),
       API("GET", "/api/roundtable/review/stats").catch(() => null),
-      API("GET", "/api/roundtable/analysis").catch(() => null),
     ]);
     rtState.seats = seats || [];
+    rtState.calendar = calendar || [];
     rtState.snap = snap;
-    rtState.date = snap ? snap.date : null;
     rtState.history = hist;
     rtState.review = review;
+    // 选「默认查看日期」：今天且完整→今天；否则回退到最近一个「完整」日期
+    // （有观点席位数 == 启用席位数）。避免刷新后从「上次完整圆桌」跳到「今天空白
+    // 进度」造成「AI 席位消失」的错觉（用户选的修复方向）。
+    const enabledN = rtState.seats.filter(s => s.enabled).length;
+    rtState.date = _rtPickViewDate(rtState.snap ? rtState.snap.date : null, rtState.calendar, enabledN);
+    // ⚠️ posts 与 analysis 都必须带「当前查看日期」拉取：不传 date 时后端缺省用**今天**，
+    // 查看历史日期时会出现「日期标签是 10-22、内容却是今天」的错位（2026-11-06 修复）。
+    const [posts, analysis] = await Promise.all([
+      API("GET", "/api/roundtable/posts?date=" + encodeURIComponent(rtState.date || "")),
+      API("GET", "/api/roundtable/analysis?date=" + encodeURIComponent(rtState.date || ""))
+        .catch(() => null),
+    ]);
+    rtState.posts = {};
+    (posts || []).forEach(p => { rtState.posts[p.seat_id] = p; });
     // API() 返回完整响应体（01-core.js 直接 r.json()，不解包）：GET 的 {date, analysis}
     // 要取内层，与 POST 后 rtState.analysis = r.analysis 的赋值保持同构——
     // 少了这层解包，rtRenderAnalysis 会拿到外壳、全部字段 undefined（空壳渲染）。
     rtState.analysis = (analysis && analysis.analysis) || null;
-    rtState.posts = {};
-    (posts || []).forEach(p => { rtState.posts[p.seat_id] = p; });
     if (rtState.admin) {
       const [settings, styles, stats] = await Promise.all([
         API("GET", "/api/roundtable/settings").catch(() => null),
@@ -252,28 +263,99 @@ async function rtLoadAll() {
   rtRenderAll();
 }
 
+// 圆桌默认查看日期：今天且完整优先；否则回退到最近一个「完整」日期（有观点席位数
+// == 启用席位数），让刷新后仍能看到上次完整的圆桌，而不是今天稀疏的空白进度。
+function _rtPickViewDate(today, cal, enabledN) {
+  const byDate = {};
+  (cal || []).forEach(x => { byDate[x.date] = x.count; });
+  if (today && (byDate[today] || 0) >= enabledN) return today;     // 今天做完了 → 今天
+  for (const x of (cal || [])) {                                    // cal 已按日期倒序
+    if (x.count >= enabledN) return x.date;                        // 回退最近完整日期
+  }
+  if (cal && cal.length) return cal[0].date;                       // 无完整 → 最近有数据日期
+  return today || "";
+}
+
+// 切换查看日期：重拉该日 posts 与观点分析，并重渲染席位卡 / 复盘 / 分析（都引用 rtState.date）。
+async function rtLoadPosts(date) {
+  try {
+    const [posts, analysis] = await Promise.all([
+      API("GET", "/api/roundtable/posts?date=" + encodeURIComponent(date || "")),
+      API("GET", "/api/roundtable/analysis?date=" + encodeURIComponent(date || "")).catch(() => null),
+    ]);
+    rtState.date = date;
+    rtState.posts = {};
+    (posts || []).forEach(p => { rtState.posts[p.seat_id] = p; });
+    // 观点分析按日期存，切换日期必须一起换，否则会继续显示上一个（通常是今天）的分析。
+    rtState.analysis = (analysis && analysis.analysis) || null;
+    rtRenderSeats();
+    rtRenderDatePicker();
+    rtRenderReview();
+    rtRenderAnalysis();
+  } catch (e) {
+    showToast("切换日期失败：" + e.message);
+  }
+}
+
+// 顶部日期选择器：今天 + 各历史有数据日期，标注席位数 / 是否完整。
+function rtRenderDatePicker() {
+  const sel = document.getElementById("rt-date-picker");
+  if (!sel) return;
+  const enabledN = (rtState.seats || []).filter(s => s.enabled).length;
+  const cal = rtState.calendar || [];
+  const today = rtState.snap ? rtState.snap.date : null;
+  const seen = new Set();
+  const opts = [];
+  if (today) { opts.push({ date: today, tag: "今日" }); seen.add(today); }
+  for (const c of cal) {
+    if (seen.has(c.date)) continue;
+    const full = c.count >= enabledN;
+    opts.push({ date: c.date, tag: full ? `完整 ${c.count}/${enabledN}` : `${c.count}/${enabledN}` });
+    seen.add(c.date);
+  }
+  if (!opts.length) opts.push({ date: rtState.date || "", tag: "" });
+  sel.innerHTML = opts.map(o => {
+    const _sel = (o.date === rtState.date) ? " selected" : "";
+    return '<option value="' + escapeHtml(o.date) + '"' + _sel + '>' + escapeHtml(o.date) + ' · ' + escapeHtml(o.tag) + '</option>';
+  }).join("");
+  if (today && today !== rtState.date) {
+    const tc = cal.find(c => c.date === today);
+    sel.title = `今日 ${tc ? tc.count : 0}/${enabledN} 已录入，选「今日」可继续填写`;
+  } else {
+    sel.title = "切换查看不同日期的圆桌观点";
+  }
+  sel.onchange = () => { if (sel.value) rtLoadPosts(sel.value); };
+}
+
 function rtRenderAll() {
-  const d = document.getElementById("rt-date");
-  if (d) d.textContent = rtState.date || "";
-  rtRenderTotals();
-  rtRenderIndices();
-  rtRenderHoldings();
-  rtRenderHistory();
-  rtRenderSeats();
-  rtRenderAnalysis();
-  rtRenderReview();
+  // 逐个面板隔离渲染：任一面板抛错不再连累后面的面板。
+  // （2026-11-04 事故：rtRenderSeats 里一处 TypeError 让后续「观点分析 / 复盘 / 席位管理」
+  //  全部停在「加载中…」，从表面完全看不出是前面某个渲染崩了。）
+  const safe = (name, fn) => {
+    try { fn(); } catch (e) { console.error("[roundtable] 渲染失败:", name, e); }
+  };
+  safe("date-picker", rtRenderDatePicker);
+  safe("totals", rtRenderTotals);
+  safe("indices", rtRenderIndices);
+  safe("holdings", rtRenderHoldings);
+  safe("history", rtRenderHistory);
+  safe("seats", rtRenderSeats);
+  safe("analysis", rtRenderAnalysis);
+  safe("review", rtRenderReview);
   if (rtState.admin) {
-    rtRenderManage();
-    rtRenderStyles();
-    rtRenderSettings();
+    safe("manage", rtRenderManage);
+    safe("styles", rtRenderStyles);
+    safe("settings", rtRenderSettings);
     // 席位面板里那个「+ 新增席位」快捷表单在主模板里、渲染时风格还没加载，
     // 这里补填一次选项（保留用户已选的值，避免重渲染把它打回「自定义」）。
-    const qs = document.querySelector('#rt-seat-quick-add [name="style_id"]');
-    if (qs) {
-      const cur = qs.value;
-      qs.innerHTML = rtStyleOptions(cur || null);
-      rtSyncStyleRow(qs.closest("form"));
-    }
+    safe("quick-add", () => {
+      const qs = document.querySelector('#rt-seat-quick-add [name="style_id"]');
+      if (qs) {
+        const cur = qs.value;
+        qs.innerHTML = rtStyleOptions(cur || null);
+        rtSyncStyleRow(qs.closest("form"));
+      }
+    });
   }
 }
 
@@ -310,6 +392,19 @@ function rtRenderIndices() {
     </div>`).join("");
 }
 
+// AI 席位共识（rtreview.consensus_by_code）：verdict 配色沿用既有 pos/neg/flat 约定，
+// 观望用 muted。⚠️ 这是「最近一个观点日」的快照，不是实时信号。
+function rtConsCls(v) {
+  return v === "看多" ? "pos" : (v === "看空" ? "neg" : (v === "分歧" ? "flat" : "muted"));
+}
+function rtConsCell(c) {
+  if (!c) return '<span class="muted">—</span>';
+  const tip = `基于 ${c.date} 各席位观点：看多 ${c.up} / 看空 ${c.down} / 观望 ${c.hold}（共 ${c.total} 条判断）`
+    + (c.divs && c.divs.length ? `\n反方：${c.divs.join("、")}` : "");
+  return `<span class="${rtConsCls(c.verdict)}" title="${escapeHtml(tip)}">${escapeHtml(c.verdict)}</span>`
+    + ` <span class="muted">${c.up}/${c.down}/${c.hold}</span>`;
+}
+
 function rtRenderHoldings() {
   const tb = document.querySelector("#rt-holdings tbody");
   if (!tb) return;
@@ -317,7 +412,7 @@ function rtRenderHoldings() {
   const cnt = document.getElementById("rt-holdings-count");
   if (cnt) cnt.textContent = hs.length ? `共 ${hs.length} 个标的` : "";
   if (!hs.length) {
-    tb.innerHTML = `<tr><td colspan="6" class="muted">暂无持仓项目，圆桌将只点评大盘。</td></tr>`;
+    tb.innerHTML = `<tr><td colspan="7" class="muted">暂无持仓项目，圆桌将只点评大盘。</td></tr>`;
     return;
   }
   tb.innerHTML = hs.map(h => `
@@ -328,6 +423,7 @@ function rtRenderHoldings() {
       <td class="${rtChgCls(h.return_pct)}">${h.return_pct == null ? "—" : rtFmtChg(h.return_pct)}</td>
       <td class="${rtChgCls(h.day_chg_pct)}">${rtFmtChg(h.day_chg_pct)}</td>
       <td>${h.latest_signal ? escapeHtml(h.latest_signal) : "—"}</td>
+      <td>${rtConsCell(h.consensus)}</td>
     </tr>`).join("");
 }
 
@@ -499,7 +595,11 @@ function rtRenderSeats() {
     const rateBadge = (_stat && _stat.min_ok && _stat.rate != null)
       ? `<span class="rt-badge rate" title="近 ${_meta.review_days || 20} 天有效样本 ${_stat.hit}+${_stat.miss}，T+${_meta.horizon_active || _meta.horizon || 5} 机械判定素材质量（命中率）">素材质量 ${_stat.rate}%</span>`
       : "";
-    const actions = `<button class="btn-mini" data-copy="${s.id}">复制提示词</button>`
+    // ⚠️ 必须是 let：下面「查看存档 / 补建存档」两个分支会 += 追加按钮。
+    // 2026-10-23 的提交（2e70aca）误把这里改成 const，导致只要当天有观点就抛
+    // "Assignment to constant variable"，rtRenderSeats 中断 → 整个 rtRenderAll 停摆：
+    // AI 席位区空白、观点分析/复盘/席位管理全卡在「加载中…」（2026-11-04 修复）。
+    let actions = `<button class="btn-mini" data-copy="${s.id}">复制提示词</button>`
       + `<button class="btn-mini ghost" data-paste="${s.id}">粘贴反馈</button>`;
     // 已同步 → 直达存档帖（能看到观点各次修订的完整历史，卡片只留最新一层）；
     // 未同步 → 给补建入口。命名刻意用「查看」而非「存档」：建档是保存时自动完成的，
@@ -827,7 +927,9 @@ async function rtInlineEditSeat(sid, field, host, currentVal) {
 }
 
 async function rtRefreshPosts() {
-  const posts = await API("GET", "/api/roundtable/posts");
+  // 必须带当前查看日期：不传 date 后端缺省「今天」，在历史日期下改名/存档后
+  // 卡片会被换成今天的数据（日期标签还是旧日期），看起来像观点凭空消失。
+  const posts = await API("GET", "/api/roundtable/posts?date=" + encodeURIComponent(rtState.date || ""));
   rtState.posts = {};
   (posts || []).forEach(p => { rtState.posts[p.seat_id] = p; });
   rtRenderSeats();
@@ -878,7 +980,10 @@ function rtOpenPaste(seatId) {
       const ta = document.getElementById("rt-modal-text");
       const content = (ta && ta.value || "").trim();
       if (!content) { showToast("内容不能为空"); return false; }
-      const r = await API("POST", "/api/roundtable/posts", { seat_id: seatId, content });
+      // 带上当前查看日期：否则在历史日期下粘贴，会悄悄写到「今天」，
+      // 而卡片按旧日期重拉后看不到刚存的内容（2026-11-06 修复）。
+      const r = await API("POST", "/api/roundtable/posts",
+        { seat_id: seatId, content, date: rtState.date || undefined });
       // 接口在「存档失败」时仍返回成功（观点已独立落库），届时 thread_id 为空 ——
       // 把这一点带回弹窗，好让提示如实、并引导用户去卡片上补建。
       return { archived: !!(r && r.thread_id) };
