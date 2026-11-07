@@ -117,8 +117,15 @@ def fingerprint(st: dict) -> str:
     return "|".join(bad) or "ok"
 
 
-def push(conf: dict, st: dict, text: str) -> bool:
-    """经 Cloudflare 中继向 ntfy 发布。返回是否成功。"""
+def push(conf: dict, st: dict, text: str, *, title: str | None = None,
+         priority: int | None = None, tags: list | None = None,
+         click: str | None = None) -> bool:
+    """经 Cloudflare 中继向 ntfy 发布。返回是否成功。
+
+    默认标题/优先级/tags 由 st["overall"] 推导（巡检告警用）。非巡检类通知
+    （通道自检、后续「工作流未完成」等）传参覆盖，否则手机上会被标成
+    「有任务超期」，与事实不符。
+    """
     topic = conf.get("ntfy_topic")
     if not topic:
         log("SKIP 未配置 ops.ntfy_topic，只记日志不推送（页面照常可见）")
@@ -133,12 +140,12 @@ def push(conf: dict, st: dict, text: str) -> bool:
     payload = {
         "topic": topic,
         # 标题是手机上唯一看得清的一行，写结论而不是英文状态码
-        "title": "慢量化 · " + ("有任务异常" if is_err else "有任务超期"),
+        "title": title or ("慢量化 · " + ("有任务异常" if is_err else "有任务超期")),
         "message": text,
-        "priority": 4 if is_err else 3,
-        "tags": ["rotating_light"] if is_err else ["warning"],
+        "priority": priority if priority is not None else (4 if is_err else 3),
+        "tags": tags if tags is not None else (["rotating_light"] if is_err else ["warning"]),
         # 点通知直接落到「关于 → 运行状态」，省得再去翻页面
-        "click": conf.get("click_url") or "https://quant.study3d.com/#/about",
+        "click": click or conf.get("click_url") or "https://quant.study3d.com/#/about",
     }
     headers = {"x-relay-key": conf.get("relay_key") or "",
                "Content-Type": "application/json"}
@@ -165,6 +172,8 @@ def main() -> int:
     ap.add_argument("--dry-run", action="store_true", help="只打印，不推送、不写状态")
     ap.add_argument("--force", action="store_true", help="忽略节流强制推送")
     ap.add_argument("--json", action="store_true", help="打印原始状态 JSON")
+    ap.add_argument("--test", action="store_true",
+                    help="只发一条通道自检消息（不巡检、不写节流状态）")
     args = ap.parse_args()
 
     if not os.path.exists(args.db):
@@ -177,6 +186,18 @@ def main() -> int:
 
     db = SessionLocal()
     try:
+        if args.test:
+            conf = load_conf(db)
+            st = {"overall": "ok", "now": ops.cn_now().strftime("%Y-%m-%d %H:%M"),
+                  "checks": [], "metrics": {}}
+            text = ("【通道自检】能看到这条，说明 quant 告警通道正常。\n\n"
+                    "平时只有任务超期 / 异常时才推，没有消息就是一切正常。")
+            ok = push(conf, st, text, title="慢量化 · 通道自检",
+                      priority=2, tags=["white_check_mark"])
+            log("OK   自检消息已发出，去 ntfy 的 quant topic 看一眼" if ok
+                else "FAIL 自检消息没发出去，检查 ntfy_topic / token / 中继配置")
+            return 0 if ok else 1
+
         st = ops.status(db)
         if args.json:
             print(json.dumps(st, ensure_ascii=False, indent=2))
