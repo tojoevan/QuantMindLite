@@ -12,6 +12,8 @@ function renderAbout() {
       <h1>关于 · 慢量化</h1>
       <p class="about-sub">项目框架、设计思路与相关内容</p>
 
+      <div id="ops-card"></div>
+
       <h2>定位</h2>
       <p>面向 A 股的「慢量化」个人操作台：系统基于策略给出操作建议，由你手动执行并回填，再据此继续预测 —— 人机协作、不自动下单。支持多项目并行，从模拟仓位逐步过渡到实仓跟踪。</p>
       <p>产品由四个页面组成：</p>
@@ -77,6 +79,62 @@ function renderAbout() {
       </ul>
 
       <p class="about-foot">仅本地/自部署用途 · <a href="https://github.com/tojoevan/QuantMindLite" target="_blank" rel="noopener">GitHub 仓库</a></p>
+    </div>`;
+  renderOpsStatus();
+}
+
+// ===== 运行状态（仅管理员）=====
+// 数据来自 GET /api/ops/status（后端 ops.py 计算）。页面显示与 ntfy 推送
+// 走的是同一份判定，避免「页面正常、推送说异常」这种自相矛盾。
+async function renderOpsStatus() {
+  const box = document.getElementById("ops-card");
+  if (!box) return;
+  if (!(me && me.is_admin)) { box.innerHTML = ""; return; }
+
+  box.innerHTML = `<div class="ops-card"><span class="ops-muted">运行状态读取中…</span></div>`;
+
+  let st;
+  try {
+    st = await API("GET", "/api/ops/status");
+  } catch (e) {
+    box.innerHTML = `<div class="ops-card">
+        <div class="ops-head"><span class="ops-dot ops-dot-error"></span><b>运行状态</b>
+          <span class="ops-badge ops-badge-error">读取失败</span></div>
+        <p class="ops-muted ops-hint">${escapeHtml(String((e && e.message) || e))}</p>
+      </div>`;
+    return;
+  }
+
+  const dotCls = { ok: "ops-dot-ok", warn: "ops-dot-warn", error: "ops-dot-error" };
+  const label = { ok: "正常", warn: "超期", error: "异常" };
+  const rows = (st.checks || []).map(c => `
+        <tr class="${c.status === "ok" ? "" : "ops-row-bad"}">
+          <td><span class="ops-dot ${dotCls[c.status] || ""}"></span>${escapeHtml(c.label)}</td>
+          <td class="ops-muted">${escapeHtml(c.schedule)}</td>
+          <td>${escapeHtml(c.latest || "—")}</td>
+          <td class="${c.status === "ok" ? "ops-muted" : "ops-bad"}">${escapeHtml(c.age_text)}</td>
+          <td class="ops-muted ops-note">${escapeHtml(c.note || "")}</td>
+        </tr>`).join("");
+  const m = st.metrics || {};
+  box.innerHTML = `<div class="ops-card">
+      <div class="ops-head">
+        <span class="ops-dot ${dotCls[st.overall] || ""}"></span>
+        <b>运行状态</b>
+        <span class="ops-badge ops-badge-${st.overall}">${label[st.overall] || st.overall}</span>
+        <span class="ops-muted ops-now">${escapeHtml(st.now)}</span>
+      </div>
+      <table class="ops-table">
+        <thead><tr><th>任务</th><th>排期</th><th>最近产出</th><th>时效</th><th>备注</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+      <div class="ops-metrics">
+        <span>库 <b>${m.db_mb}</b> MB</span>
+        <span>WAL <b>${m.wal_mb}</b> MB</span>
+        <span>今日资讯 <b>${m.news_today}</b></span>
+        <span>待判复盘 <b>${m.rt_pending}</b></span>
+        <span>机器运行 <b>${m.uptime_hours}</b> h</span>
+      </div>
+      <p class="ops-muted ops-hint">判定口径：超期未到 2 倍为「超期」，超过 2 倍或从未产出为「异常」。阈值已为周末/节假日留宽限。</p>
     </div>`;
 }
 // 页级导航（圆桌/论坛/交易/设置/关于）已统一收口到 06-pages.js 的 bindNav()；

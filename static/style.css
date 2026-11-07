@@ -303,6 +303,44 @@ th { color: var(--muted); font-weight: 600; }
 .about-page a { color: var(--accent); text-decoration: none; }
 .about-page a:hover { text-decoration: underline; }
 
+/* ===== 运行状态卡（关于页，仅管理员可见）=====
+   数据来自 ops.py，与 ntfy 推送共用同一份判定，这里只负责展示。
+   三档颜色沿用全局语义：ok=绿 / warn=黄 / error=红。 */
+.ops-card {
+  background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-md);
+  padding: var(--sp-4); margin: 0 0 var(--sp-5); box-shadow: var(--shadow-sm);
+}
+.ops-head { display: flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-lg); margin-bottom: var(--sp-3); }
+.ops-head b { font-weight: 600; }
+.ops-now { margin-left: auto; font-size: var(--fs-xs); }
+.ops-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; background: var(--muted); flex: none; }
+.ops-dot-ok { background: var(--green); }
+.ops-dot-warn { background: var(--yellow); }
+.ops-dot-error { background: var(--red); }
+.ops-badge {
+  font-size: var(--fs-xs); padding: 1px 8px; border-radius: var(--radius-pill);
+  border: 1px solid var(--border-strong); color: var(--muted);
+}
+.ops-badge-ok { color: var(--green); border-color: rgba(63,185,80,.40); background: rgba(63,185,80,.10); }
+.ops-badge-warn { color: var(--yellow); border-color: rgba(210,153,34,.40); background: rgba(210,153,34,.10); }
+.ops-badge-error { color: var(--red); border-color: rgba(248,81,73,.40); background: rgba(248,81,73,.10); }
+.ops-table { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
+.ops-table th {
+  text-align: left; font-weight: 500; color: var(--muted); font-size: var(--fs-xs);
+  padding: 0 10px var(--sp-2) 0; border-bottom: 1px solid var(--border);
+}
+.ops-table td { padding: var(--sp-2) 10px var(--sp-2) 0; border-bottom: 1px solid var(--border); vertical-align: middle; }
+.ops-table tr:last-child td { border-bottom: none; }
+.ops-table td:first-child { white-space: nowrap; }
+.ops-table .ops-dot { margin-right: 6px; }
+.ops-row-bad td { background: rgba(248,81,73,.04); }
+.ops-bad { color: var(--red); }
+.ops-muted { color: var(--muted); }
+.ops-note { font-size: var(--fs-xs); }
+.ops-metrics { display: flex; flex-wrap: wrap; gap: var(--sp-4); margin-top: var(--sp-3); font-size: var(--fs-sm); color: var(--muted); }
+.ops-metrics b { color: var(--text); font-weight: 600; }
+.ops-hint { font-size: var(--fs-xs); margin: var(--sp-2) 0 0; line-height: 1.6; }
+
 /* ============ 通用 ============ */
 .hidden { display: none !important; }
 

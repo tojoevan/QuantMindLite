@@ -59,6 +59,7 @@ from llm import chat_complete
 import newsfetch
 import newsai
 import rtreview
+import ops
 
 app = FastAPI(title="慢量化", version="0.1.0")
 
@@ -450,6 +451,18 @@ def forgot_password(body: ForgotReq, db: Session = Depends(get_db)):
         db.add(PasswordResetRequest(user_id=u.id, email=u.email))
         db.commit()
     return {"ok": True, "message": "已提交，请等待管理员重置密码"}
+
+
+@app.get("/api/ops/status")
+def ops_status(u: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """运行状态：各定时任务的产出新鲜度 + 关键指标。
+
+    仅管理员可见。关于页用它渲染「运行状态」卡片；scripts/ops_check.py 用同一
+    份计算做推送，保证「页面看到的」与「推送给你的」是同一个判定。
+    """
+    if not u.is_admin:
+        raise HTTPException(403, "forbidden")
+    return ops.status(db)
 
 
 # ---------------- 管理员：用户与重置管理 ----------------
