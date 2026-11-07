@@ -265,7 +265,7 @@ def summary_text(st: dict) -> str:
     """给推送用的纯文本摘要。"""
     bad = [c for c in st["checks"] if c["status"] != "ok"]
     m = st["metrics"]
-    head = f'[quant-web] 运行状态 {st["overall"].upper()}  {st["now"]}'
+    head = f'【慢量化】运行状态 {st["overall"].upper()}  {st["now"]}'
     lines = [head, ""]
     for c in bad:
         lines.append(f'× {c["label"]}：{c["age_text"]}（预期 {c["schedule"]}）')

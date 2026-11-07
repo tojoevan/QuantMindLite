@@ -538,10 +538,11 @@ bash deploy.sh rollback [TS]         # 回退到指定备份（默认最近一�
 ```json
 {
   "ntfy_url": "https://ntfy.oahubs.com",
-  "ntfy_topic": "quant-web",
+  "ntfy_topic": "quant",
   "ntfy_token": "tk_xxx",            // ntfy 的发布令牌；未配置则匿名发布会被 deny-all 拒
   "relay_url": "https://relay.kapibala.icu",
-  "relay_key": "xxx"                  // 也可留空，自动复用 settings 里的 news.relay_key
+  "relay_key": "xxx",                 // 也可留空，自动复用 settings 里的 news.relay_key
+  "click_url": "https://quant.study3d.com/#/about"   // 可选：点通知的落地页，默认即此
 }
 ```
 

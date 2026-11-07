@@ -129,12 +129,16 @@ def push(conf: dict, st: dict, text: str) -> bool:
         return False
 
     url = f'{relay}/post?url={conf["ntfy_url"]}/'
+    is_err = st["overall"] == "error"
     payload = {
         "topic": topic,
-        "title": f'quant-web 运行状态：{st["overall"].upper()}',
+        # 标题是手机上唯一看得清的一行，写结论而不是英文状态码
+        "title": "慢量化 · " + ("有任务异常" if is_err else "有任务超期"),
         "message": text,
-        "priority": 4 if st["overall"] == "error" else 3,
-        "tags": ["warning"] if st["overall"] == "warn" else ["rotating_light"],
+        "priority": 4 if is_err else 3,
+        "tags": ["rotating_light"] if is_err else ["warning"],
+        # 点通知直接落到「关于 → 运行状态」，省得再去翻页面
+        "click": conf.get("click_url") or "https://quant.study3d.com/#/about",
     }
     headers = {"x-relay-key": conf.get("relay_key") or "",
                "Content-Type": "application/json"}
