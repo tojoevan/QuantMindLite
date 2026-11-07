@@ -30,6 +30,7 @@ function showAuth(view) {
   document.body.classList.remove("guest-mode");   // 离开游客模式（移动端恢复顶部文字链接）
   document.getElementById("user-chip").classList.add("hidden");
   document.getElementById("nav-users").classList.add("hidden");
+  if (typeof hideOpsPill === "function") hideOpsPill();   // 门禁页不该露出运行状态
   document.getElementById("auth-screen").classList.remove("hidden");
   setAuthView(view || "login");
 }
@@ -82,6 +83,9 @@ function renderNavForRole() {
     const el = document.getElementById(id);
     if (el) el.classList.remove("hidden");
   });
+  // 顶栏健康度徽标同属「按角色显隐」：登录/退出/切游客都在这里收口。
+  // typeof 守卫——本文件先于 04-about-users.js 加载，boot() 早于其定义执行。
+  if (typeof refreshOpsPill === "function") refreshOpsPill();
 }
 
 // ===== 游客模式（只读 · 无需登录 · 仅展示 000002.SZ）=====
@@ -106,6 +110,7 @@ async function enterGuest() {
   hideAuth();
   document.getElementById("user-chip").classList.add("hidden");
   document.getElementById("nav-users")?.classList.add("hidden");
+  if (typeof hideOpsPill === "function") hideOpsPill();   // 游客无权限，徽标不显示
   closeMenu();                       // P6：侧栏已删除，收起可能开着的导航抽屉
   // 公开标的列表：资讯页用不到，但「交易仪表台」下钻要用，顺手预取（失败不阻断落地）
   try {

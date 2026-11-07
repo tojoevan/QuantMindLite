@@ -11,7 +11,7 @@
   <script>
     (function(){ try { if (localStorage.getItem('qw_theme') === 'light') document.documentElement.dataset.theme = 'light'; } catch(e){} })();
   </script>
-  <link rel="stylesheet" href="/style.css?v=97" />
+  <link rel="stylesheet" href="/style.css?v=98" />
   <script src="/vendor/echarts.min.js?v=27"></script>
   <script src="/vendor/marked.min.js?v=1"></script>
   <script src="/vendor/purify.min.js?v=1"></script>
@@ -32,6 +32,10 @@
       <a id="btn-chief" class="top-link" data-nav="chief">主事</a>
       <a id="nav-users" class="top-link hidden" data-nav="users">设置</a>
       <a id="btn-about" class="top-link" data-nav="about">关于</a>
+      <!-- 健康度徽标：定时任务是否按预期产出，一眼可见（仅管理员登录态显示，点开进关于看明细）-->
+      <a id="ops-pill" class="ops-pill hidden" href="javascript:void(0)" title="运行状态" aria-label="运行状态">
+        <span class="ops-dot"></span><span class="ops-pill-txt">—</span>
+      </a>
       <button id="btn-theme" class="theme-btn" type="button" title="切换浅色 / 深色" aria-label="切换主题">🌙</button>
       <div id="user-chip" class="user-chip hidden"></div>
     </div>
@@ -150,8 +154,8 @@
   <!-- 前端脚本按序加载（经典脚本，共享全局作用域）：由原 app.js 按顶层边界原样拆分 -->
   <script src="/js/01-core.js?v=63"></script>
   <script src="/js/02-dashboard.js?v=62"></script>
-  <script src="/js/03-auth.js?v=61"></script>
-  <script src="/js/04-about-users.js?v=68"></script>
+  <script src="/js/03-auth.js?v=62"></script>
+  <script src="/js/04-about-users.js?v=69"></script>
   <script src="/js/05-roundtable.js?v=86"></script>
   <script src="/js/06-pages.js?v=67"></script>
   <script src="/js/07-forum.js?v=67"></script>

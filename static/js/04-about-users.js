@@ -84,8 +84,68 @@ function renderAbout() {
 }
 
 // ===== 运行状态（仅管理员）=====
-// 数据来自 GET /api/ops/status（后端 ops.py 计算）。页面显示与 ntfy 推送
-// 走的是同一份判定，避免「页面正常、推送说异常」这种自相矛盾。
+// 数据来自 GET /api/ops/status（后端 ops.py 计算）。顶栏徽标、关于页卡片、ntfy
+// 推送走的是同一份判定，避免「卡片说正常、推送说异常」这种自相矛盾。
+// 徽标与卡片共用 60 秒缓存：进出关于页不会重复打请求，两处也不会显示不同状态。
+const OPS_LABEL = { ok: "正常", warn: "超期", error: "异常" };
+let _opsCache = null, _opsCacheAt = 0, _opsInflight = null;
+
+async function loadOpsStatus(force) {
+  if (!force && _opsCache && Date.now() - _opsCacheAt < 60000) return _opsCache;
+  const st = await API("GET", "/api/ops/status");
+  _opsCache = st; _opsCacheAt = Date.now();
+  return st;
+}
+
+// 顶栏徽标渲染：颜色 + 文字给结论，title 里列明哪几项不对（不必点进去才知道）。
+function applyOpsPill(st) {
+  const pill = document.getElementById("ops-pill");
+  if (!pill) return;
+  const state = (st && st.overall) || "error";
+  const dot = pill.querySelector(".ops-dot");
+  const txt = pill.querySelector(".ops-pill-txt");
+  pill.className = "ops-pill ops-pill-" + state;   // 顺带移除 hidden
+  if (dot) dot.className = "ops-dot ops-dot-" + (state === "ok" || state === "warn" ? state : "error");
+  if (txt) txt.textContent = OPS_LABEL[state] || "未知";
+  const issues = (st && st.issues) || [];
+  pill.title = `运行状态：${OPS_LABEL[state] || state} · ${st && st.now ? st.now : ""}`
+    + (issues.length ? "\n" + issues.join("\n") : "\n全部定时任务按预期产出")
+    + "\n点击进入「关于 → 运行状态」看明细";
+}
+
+// 读取失败必须显示出来，不能悄悄隐藏徽标：它的意义就是「坏了要看得见」。
+function setOpsPillUnknown(msg) {
+  const pill = document.getElementById("ops-pill");
+  if (!pill) return;
+  pill.className = "ops-pill ops-pill-error";
+  const dot = pill.querySelector(".ops-dot");
+  if (dot) dot.className = "ops-dot ops-dot-error";
+  const txt = pill.querySelector(".ops-pill-txt");
+  if (txt) txt.textContent = "未知";
+  pill.title = "运行状态读取失败：" + msg + "\n点击进入「关于」查看详情";
+}
+
+function hideOpsPill() {
+  const pill = document.getElementById("ops-pill");
+  if (pill) pill.classList.add("hidden");
+}
+
+async function refreshOpsPill() {
+  const pill = document.getElementById("ops-pill");
+  if (!pill) return;
+  // 游客 / 普通用户无权限（接口本身也 403），直接不渲染，别留一个点在那儿
+  if (!(token && me && me.is_admin)) { hideOpsPill(); return; }
+  // 首屏会连续触发两次（脚本加载 + 登录态落地），合并成一次请求，避免白打
+  const req = _opsInflight || (_opsInflight = loadOpsStatus(true));
+  try {
+    applyOpsPill(await req);
+  } catch (e) {
+    setOpsPillUnknown(String((e && e.message) || e));
+  } finally {
+    if (_opsInflight === req) _opsInflight = null;
+  }
+}
+
 async function renderOpsStatus() {
   const box = document.getElementById("ops-card");
   if (!box) return;
@@ -95,18 +155,20 @@ async function renderOpsStatus() {
 
   let st;
   try {
-    st = await API("GET", "/api/ops/status");
+    st = await loadOpsStatus(false);
   } catch (e) {
     box.innerHTML = `<div class="ops-card">
         <div class="ops-head"><span class="ops-dot ops-dot-error"></span><b>运行状态</b>
           <span class="ops-badge ops-badge-error">读取失败</span></div>
         <p class="ops-muted ops-hint">${escapeHtml(String((e && e.message) || e))}</p>
       </div>`;
+    setOpsPillUnknown(String((e && e.message) || e));
     return;
   }
+  applyOpsPill(st);   // 卡片与顶栏徽标永远同源同值
 
   const dotCls = { ok: "ops-dot-ok", warn: "ops-dot-warn", error: "ops-dot-error" };
-  const label = { ok: "正常", warn: "超期", error: "异常" };
+  const label = OPS_LABEL;
   const rows = (st.checks || []).map(c => `
         <tr class="${c.status === "ok" ? "" : "ops-row-bad"}">
           <td><span class="ops-dot ${dotCls[c.status] || ""}"></span>${escapeHtml(c.label)}</td>
@@ -138,8 +200,15 @@ async function renderOpsStatus() {
     </div>`;
 }
 // 页级导航（圆桌/论坛/交易/设置/关于）已统一收口到 06-pages.js 的 bindNav()；
-// 此处仅保留非页级入口（主题切换）。
+// 此处仅保留非页级入口（主题切换 + 顶栏健康度徽标）。
 document.getElementById("btn-theme").onclick = toggleTheme;
+
+// 顶栏健康度徽标：点开进「关于」。仅在管理员登录态显示（refreshOpsPill 内判权）。
+document.getElementById("ops-pill").onclick = () => { if (me && me.is_admin) showView("about"); };
+// 首屏拉一次，之后每 5 分钟自刷新；标签页重新可见时补一次（后台标签的定时器会被浏览器节流）。
+refreshOpsPill();
+setInterval(refreshOpsPill, 5 * 60 * 1000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshOpsPill(); });
 
 // ===== 管理员：设置（当前含用户管理分区；后续全局配置项作为新分区平级加入）=====
 async function renderUsers(flash) {

@@ -284,6 +284,23 @@ th { color: var(--muted); font-weight: 600; }
 }
 .theme-btn:hover { border-color: var(--accent); background: var(--accent-soft); }
 
+/* 顶栏健康度徽标（在主题按钮左侧）：定时任务产出是否正常，一眼可见。
+   数据源与「关于 → 运行状态」卡片、ntfy 推送同源（GET /api/ops/status），
+   避免出现「徽标说正常、推送说异常」的分裂。仅管理员登录态显示。 */
+.ops-pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 36px; padding: 0 10px; border-radius: 8px; cursor: pointer;
+  border: 1px solid var(--border); background: var(--panel-2);
+  color: var(--muted); font-size: 13px; line-height: 1; white-space: nowrap;
+  text-decoration: none;
+}
+.ops-pill:hover { background: var(--accent-soft); }
+.ops-pill-ok { color: var(--green); border-color: rgba(63,185,80,.38); }
+.ops-pill-warn { color: var(--yellow); border-color: rgba(210,153,34,.45); }
+.ops-pill-error { color: var(--red); border-color: rgba(248,81,73,.45); }
+.ops-pill-warn:hover { background: rgba(210,153,34,.10); }
+.ops-pill-error:hover { background: rgba(248,81,73,.10); }
+
 /* 关于页面（右侧主区，非弹窗） */
 .about-page { max-width: 780px; margin: 0 auto; padding: 4px 2px 48px; }
 .about-page h1 { font-size: 24px; margin: 6px 0 4px; }
@@ -462,6 +479,9 @@ th { color: var(--muted); font-weight: 600; }
   .top-actions { gap: 2px; }
   .top-link { font-size: 12px; padding: 6px 7px; }
   .theme-btn { width: 32px; height: 32px; font-size: 15px; }
+  /* 窄屏顶栏已很挤：健康度徽标只留圆点，状态靠颜色 + 长按/悬停提示 */
+  .ops-pill { height: 32px; padding: 0 8px; }
+  .ops-pill .ops-pill-txt { display: none; }
   /* 登录态：顶栏文字链接收进导航抽屉（☰ 打开）；游客无抽屉，保留顶栏链接 */
   body:not(.guest-mode) .top-actions .top-link { display: none; }
   body.guest-mode .menu-btn { display: none; }   /* 游客无抽屉，隐藏菜单按钮避免误触灰色遮罩 */
