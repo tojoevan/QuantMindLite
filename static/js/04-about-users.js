@@ -171,11 +171,11 @@ async function renderOpsStatus() {
   const label = OPS_LABEL;
   const rows = (st.checks || []).map(c => `
         <tr class="${c.status === "ok" ? "" : "ops-row-bad"}">
-          <td><span class="ops-dot ${dotCls[c.status] || ""}"></span>${escapeHtml(c.label)}</td>
-          <td class="ops-muted">${escapeHtml(c.schedule)}</td>
-          <td>${escapeHtml(c.latest || "—")}</td>
-          <td class="${c.status === "ok" ? "ops-muted" : "ops-bad"}">${escapeHtml(c.source === "heartbeat" ? "执行 " + c.age_text : c.age_text)}</td>
-          <td class="ops-muted ops-note">${escapeHtml(c.note || "")}</td>
+          <td class="ops-c-task"><span class="ops-dot ${dotCls[c.status] || ""}"></span>${escapeHtml(c.label)}</td>
+          <td class="ops-muted ops-c-sched">${escapeHtml(c.schedule)}</td>
+          <td class="ops-c-latest" data-label="产出">${escapeHtml(c.latest || "—")}</td>
+          <td class="ops-c-age ${c.status === "ok" ? "ops-muted" : "ops-bad"}">${escapeHtml(c.source === "heartbeat" ? "执行 " + c.age_text : c.age_text)}</td>
+          <td class="ops-muted ops-note ops-c-note">${escapeHtml(c.note || "")}</td>
         </tr>`).join("");
   const m = st.metrics || {};
   box.innerHTML = `<div class="ops-card">
