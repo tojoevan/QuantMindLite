@@ -673,6 +673,11 @@ html[data-theme="light"] .theme-btn .ico-sun { display: block; }
 .rt-v-miss { color: #e5534b; font-weight: 600; }
 .rt-v-flat, .rt-v-pending { color: var(--muted); }
 .rt-review-note { font-size: 12px; color: var(--muted); margin: 6px 0 12px; line-height: 1.6; }
+/* 复盘数据陈旧提示：窗口按最新数据日回溯后，旧数据仍会展示，必须显式说明有多旧 */
+.rt-review-stale {
+  color: var(--yellow); border-left: 2px solid var(--yellow);
+  padding-left: 8px; margin-bottom: 10px;
+}
 .rt-review-chart { width: 100%; height: 220px; margin-bottom: 14px; }
 .rt-review-table th, .rt-review-table td { padding: 6px 10px; font-size: 13px; white-space: nowrap; }
 .rt-review-table .rt-news-title { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

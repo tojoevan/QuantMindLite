@@ -22,6 +22,8 @@ import json
 import re
 from datetime import datetime, timedelta, timezone
 
+from sqlalchemy import func
+
 from db import (MarketPrice, NewsInjectLog, NewsItem, Project, RtReview,
                 RoundtablePost, RoundtableSeat)
 from newsai import norm_code
@@ -84,6 +86,27 @@ def _cn_today() -> str:
 
 def _days_ago(days: int) -> str:
     return (datetime.now(timezone(timedelta(hours=8))) - timedelta(days=days)).strftime("%Y-%m-%d")
+
+
+def _window_start(db, days: int = REVIEW_DAYS) -> str:
+    """统计窗口起点 = min(今天 - N 天, 最新记录日)。
+
+    为什么不能只用「今天 - N 天」（2026-11-30 实测事故）：
+        圆桌 11-05 后停更，20 天窗口的起点一路滑到 11-10，把仅有的 97 条
+        记录整批甩到窗口外 —— 面板「席位命中率/趋势/样本」全空，显示
+        「暂无复盘记录」，管理员于是反复点「生成复盘」，每次都真烧 8 次
+        LLM 却毫无变化（数据本就是幂等重写）。
+    退到最新记录日，宁可显示一批旧数据，也不能让面板空着骗人；
+    「数据有多旧」由前端按 meta.latest_date 显式标注。
+    """
+    start = _days_ago(days)
+    latest = db.query(func.max(RtReview.date)).scalar()
+    return min(start, latest) if latest else start
+
+
+def latest_review_date(db) -> str:
+    """全表最新的观点日（不受统计窗口限制），供面板标注「数据有多旧」。"""
+    return db.query(func.max(RtReview.date)).scalar() or ""
 
 
 def _extract_array(text: str):
@@ -418,7 +441,7 @@ def consensus_by_code(db) -> dict:
 
 def seat_stats(db, days: int = REVIEW_DAYS) -> list:
     """各席位命中率（主口径 ACTIVE，有效样本 = hit+miss）。"""
-    start = _days_ago(days)
+    start = _window_start(db, days)
     seats = {s.id: (s.name or "") for s in db.query(RoundtableSeat).all()}
     rows = db.query(RtReview).filter(RtReview.date >= start).all()
     out = []
@@ -439,7 +462,7 @@ def seat_stats(db, days: int = REVIEW_DAYS) -> list:
 
 def trend_stats(db, days: int = REVIEW_DAYS) -> list:
     """按观点日期的整体命中率趋势：[{date, hit, miss, rate, n}]。"""
-    start = _days_ago(days)
+    start = _window_start(db, days)
     rows = db.query(RtReview).filter(RtReview.date >= start).all()
     by = {}
     for r in rows:
@@ -459,7 +482,7 @@ def trend_stats(db, days: int = REVIEW_DAYS) -> list:
 
 def news_hit_stats(db, days: int = REVIEW_DAYS) -> list:
     """引用资讯的信息量：按 basis_news_ids 聚合各条目被引用后的判断兑现情况。"""
-    start = _days_ago(days)
+    start = _window_start(db, days)
     rows = db.query(RtReview).filter(RtReview.date >= start).all()
     agg = {}
     for r in rows:
@@ -486,7 +509,7 @@ def news_hit_stats(db, days: int = REVIEW_DAYS) -> list:
 
 def samples(db, days: int = REVIEW_DAYS, limit: int = 30) -> list:
     """样本明细（面板表格用）：含席位名与依据资讯标题。"""
-    start = _days_ago(days)
+    start = _window_start(db, days)
     rows = (db.query(RtReview).filter(RtReview.date >= start)
             .order_by(RtReview.date.desc(), RtReview.id.desc()).all())
     # 未最终化的排后面，否则最新一批（当天/昨天，行情未到齐）会占满前 limit 条，

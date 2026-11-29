@@ -851,7 +851,21 @@ function rtRenderReview() {
     </tr>`;
   }).join("") : `<tr><td colspan="8" class="muted">暂无样本</td></tr>`;
 
+  // 数据陈旧提示：统计窗口已按「最新记录日」回溯（见 rtreview._window_start），
+  // 圆桌停更时面板仍能显示旧数据——但必须让人一眼看到这批数据有多旧，
+  // 否则会误以为「刚生成的就是这些」。
+  const latestD = String(meta.latest_date || "");
+  let ageDays = null;
+  if (latestD) {
+    const t = Date.parse(latestD + "T00:00:00+08:00");
+    if (!isNaN(t)) ageDays = Math.floor((Date.now() - t) / 86400000);
+  }
+  const staleNote = (ageDays != null && ageDays > 3)
+    ? `<div class="rt-review-note rt-review-stale">最近复盘观点日 ${escapeHtml(latestD)}，距今 ${ageDays} 天（圆桌近期无新帖）。本面板显示的是该批数据；统计窗口已按最新数据日回溯，否则整批会被 ${meta.review_days || 20} 天窗口挡在外面。</div>`
+    : "";
+
   el.innerHTML = `
+    ${staleNote}
     <div class="rt-review-note">
       主口径 T+${horizonActive}（次日即可判定）；T+${horizon} 为中期口径，行情到齐后自动回填。
       |收益| &lt; ${band}% 视为无效波动、不计入素材质量分母；hold/观察无法用收益判对错，同样不计入。

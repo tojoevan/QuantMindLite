@@ -2590,7 +2590,8 @@ def rt_review_stats(u: User = Depends(get_current_user), db: Session = Depends(g
         "samples": rtreview.samples(db, limit=50),
         "meta": {"flat_band": rtreview.FLAT_BAND, "horizon": rtreview.HORIZON,
                  "horizon_active": active_horizon, "active_verdict": active_tag,
-                 "min_sample": rtreview.MIN_SAMPLE, "review_days": rtreview.REVIEW_DAYS},
+                 "min_sample": rtreview.MIN_SAMPLE, "review_days": rtreview.REVIEW_DAYS,
+                 "latest_date": rtreview.latest_review_date(db)},
     }
 
 
