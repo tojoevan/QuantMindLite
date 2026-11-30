@@ -241,8 +241,10 @@ def build_material_body(u, db) -> str:
     total = sum(c["total"] for c in cons.values())
     L.append(f"（基于 {date_s} 各席位观点抽取，共 {total} 条判断）")
     for code, c in sorted(cons.items(), key=lambda kv: kv[1]["name"]):
+        score = c.get("score")
+        score_txt = f"，净方向分 {score:+d}（-100~+100，置信×命中率加权）" if isinstance(score, int) else ""
         L.append(f"- {c['name']}（{code}）：共识 = {c['verdict']}"
-                 f"（看多 {c['up']} / 看空 {c['down']} / 观望 {c['hold']}）")
+                 f"（看多 {c['up']} / 看空 {c['down']} / 观望 {c['hold']}{score_txt}）")
         if c["divs"]:
             L.append(f"    ▸ 分歧：{'、'.join(c['divs'])} 持相反看法")
     return "\n".join(L)

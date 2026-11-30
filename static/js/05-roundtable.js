@@ -401,9 +401,16 @@ function rtConsCls(v) {
 }
 function rtConsCell(c) {
   if (!c) return '<span class="muted">—</span>';
+  const sc = (typeof c.score === "number") ? c.score : null;
   const tip = `基于 ${c.date} 各席位观点：看多 ${c.up} / 看空 ${c.down} / 观望 ${c.hold}（共 ${c.total} 条判断）`
+    + (sc !== null ? `\n净方向分 ${sc > 0 ? "+" : ""}${sc}（置信×命中率加权，-100~+100）` : "")
     + (c.divs && c.divs.length ? `\n反方：${c.divs.join("、")}` : "");
+  // 净方向分是加权后的真实测算值，和票数并列展示（-100~+100）
+  const scoreHtml = sc !== null
+    ? ` <span class="${sc > 0 ? "pos" : (sc < 0 ? "neg" : "muted")}" title="净方向分：置信×命中率加权（-100~+100）">${sc > 0 ? "+" : ""}${sc}</span>`
+    : "";
   return `<span class="${rtConsCls(c.verdict)}" title="${escapeHtml(tip)}">${escapeHtml(c.verdict)}</span>`
+    + scoreHtml
     + ` <span class="muted">${c.up}/${c.down}/${c.hold}</span>`;
 }
 

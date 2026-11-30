@@ -444,6 +444,43 @@ def daily(db, conf: dict, log=print) -> dict:
 
 
 # ---------------- 3) 统计（消费方：面板 / 徽标） ----------------
+# 置信度 → 权重：模型自述的把握程度，用于对方向票加权（避免「高确信看多」被当成「随口一提」）
+_CONF_WEIGHT = {"高": 1.0, "中": 0.6, "低": 0.3}
+
+
+def _conf_w(conf) -> float:
+    return _CONF_WEIGHT.get(str(conf or "").strip(), 0.6)   # 空/未知按中等
+
+
+def _seat_rate_weights(db) -> dict:
+    """席位命中率 → 权重系数 {seat_id: rate/100}；样本不足(<MIN_SAMPLE)或无命中率一律 1.0。
+
+    口径与 seat_stats 一致（主口径 ACTIVE、近 REVIEW_DAYS 天、有效样本=hit+miss）。
+    """
+    out = {}
+    for s in seat_stats(db):
+        out[s["seat_id"]] = (s["rate"] / 100.0) if (s["min_ok"] and s["rate"] is not None) else 1.0
+    return out
+
+
+def _net_score(rs, rate_w: dict) -> dict:
+    """把一组同标的判断汇总成净方向分（-100~+100）。
+
+    score = Σ(看多权重) − Σ(看空权重)，权重 = 置信度 × 席位命中率；观望不计入分子，
+    但计入分母（总权重），于是「只有低置信看多」得小分，「全员高确信看多」接近满分。
+    """
+    up_w = down_w = total_w = 0.0
+    for r in rs:
+        w = _conf_w(getattr(r, "confidence", None)) * rate_w.get(r.seat_id, 1.0)
+        total_w += w
+        if r.direction == "up":
+            up_w += w
+        elif r.direction == "down":
+            down_w += w
+    score = round((up_w - down_w) / total_w * 100) if total_w > 0 else 0
+    return {"score": score, "up_w": round(up_w, 2), "down_w": round(down_w, 2)}
+
+
 def consensus_by_code(db) -> dict:
     """按标的聚合各席位的方向共识（主事提示词与圆桌持仓总览**共用同一份数**）。
 
@@ -465,11 +502,13 @@ def consensus_by_code(db) -> dict:
     latest = rows[0].date
     day = [r for r in rows if r.date == latest]
     seats = {s.id: (s.name or "") for s in db.query(RoundtableSeat).all()}
+    rate_w = _seat_rate_weights(db)
     by_code = {}
     for r in day:
         by_code.setdefault(r.code, []).append(r)
     out = {}
     for code, rs in by_code.items():
+        net = _net_score(rs, rate_w)
         ups = sum(1 for r in rs if r.direction == "up")
         downs = sum(1 for r in rs if r.direction == "down")
         holds = sum(1 for r in rs if r.direction in ("hold", "observe"))
@@ -490,6 +529,7 @@ def consensus_by_code(db) -> dict:
             "date": latest, "name": rs[0].name or code,
             "up": ups, "down": downs, "hold": holds,
             "total": len(rs), "verdict": verdict, "divs": divs[:3],
+            "score": net["score"], "up_w": net["up_w"], "down_w": net["down_w"],
         }
     return out
 
@@ -592,3 +632,116 @@ def samples(db, days: int = REVIEW_DAYS, limit: int = 30) -> list:
             "active_verdict": _v(r),
         })
     return out
+
+
+# ---------------- 4) 共识回测：净方向分 vs 实际市场收益 ----------------
+def consensus_backtest(db, days: int = 0, horizon: str = "t1") -> dict:
+    """把历史「净方向分」与「实际收益」对账，量化共识的系统性偏差。
+
+    与 verdict（方向对不对）的差别：verdict 只看符号，这里看**幅度**——
+    共识认为「强烈看多(+90)」却只涨 0.3%，和「轻微看多(+20)」涨 0.3%，
+    verdict 都算 hit，但前者是高估、后者是准确。偏差值要抓的就是这种差别。
+
+    口径：
+    - 净方向分：每个 (观点日, 标的) 用当日全部席位判断按置信×命中率加权聚合，
+      同 `consensus_by_code` 的 _net_score（-100~+100）。
+    - 满幅锚点 ANCHOR = 窗口内 |ret| 的 P90（数据驱动，不用拍脑袋的固定百分比）：
+      score=+100 → 预期收益 = +ANCHOR%；这样「满分共识」对应市场典型的大涨大跌。
+    - 偏差 = 实际收益 − 预期收益。正=市场比共识更强（共识偏保守/踏空），
+      负=共识过于乐观（追高风险）。
+    - 方向一致：score>0 且 ret>FLAT_BAND，或 score<0 且 ret<-FLAT_BAND；观望/falt 不计入分母。
+    - 系统性偏向 = 全部样本净分均值（长期 >0 说明这套共识结构性偏多）。
+
+    返回 {anchor, n, summary, by_code:[{code,name,n,avg_score,avg_expected,avg_actual,
+          avg_dev,hit_rate},...]}。按标的聚合，便于逐只查看偏差。
+    """
+    tag = horizon if horizon in ("t1", "t5") else "t1"
+    ret_field = f"ret_{tag}"
+    # ⚠️ 窗口必须锚定「有成熟收益的最新日」，不能用全表最新日：
+    # 12-01 的 24 条判断还是 pending，若锚定它，20 天窗口起点滑到 11-11，
+    # 会把 10-17~11-05 的成熟样本整批挡在窗外 → 回测全空（与复盘面板同款坑）。
+    latest_mature = (db.query(func.max(RtReview.date))
+                     .filter(getattr(RtReview, ret_field).isnot(None)).scalar())
+    # days<=0 = 全量成熟样本（回测是历史校准，默认看全部，不套复盘面板的 20 天窗口）。
+    # 成熟观点日往往稀疏且跨度大（线上 7 个成熟日跨 10-14~11-05），套 20 天会只剩 1 天。
+    if days and days > 0:
+        start = min(_days_ago(days), latest_mature) if latest_mature else _days_ago(days)
+        rows = (db.query(RtReview)
+                .filter(RtReview.date >= start)
+                .filter(getattr(RtReview, ret_field).isnot(None)).all())
+    else:
+        rows = (db.query(RtReview)
+                .filter(getattr(RtReview, ret_field).isnot(None)).all())
+    if not rows:
+        return {"anchor": None, "n": 0, "horizon": tag, "dates": 0,
+                "summary": {}, "by_code": [], "latest": latest_review_date(db)}
+
+    rets = sorted(abs(float(getattr(r, ret_field))) for r in rows)
+    p90 = rets[min(len(rets) - 1, int(len(rets) * 0.9))]
+    anchor = p90 if p90 > 0 else 1.0
+
+    rate_w = _seat_rate_weights(db)
+    groups = {}
+    for r in rows:
+        groups.setdefault((r.date, r.code), []).append(r)
+
+    samples = []
+    for (date, code), rs in groups.items():
+        net = _net_score(rs, rate_w)
+        score = net["score"]
+        actual = float(getattr(rs[0], ret_field))
+        expected = score / 100.0 * anchor
+        dev = actual - expected
+        # 方向一致性：只看有明确方向的（|score|>=10 且 |actual|>=FLAT_BAND）
+        directional = None
+        if abs(score) >= 10 and abs(actual) >= FLAT_BAND:
+            directional = (score > 0 and actual > 0) or (score < 0 and actual < 0)
+        samples.append({"date": date, "code": code, "name": rs[0].name or "",
+                        "score": score, "expected": round(expected, 2),
+                        "actual": round(actual, 2), "dev": round(dev, 2),
+                        "directional": directional})
+
+    by_code = {}
+    for s in samples:
+        b = by_code.setdefault(s["code"], {"code": s["code"], "name": s["name"],
+                                           "n": 0, "score": 0.0, "expected": 0.0,
+                                           "actual": 0.0, "dev": 0.0, "dir_n": 0, "dir_hit": 0})
+        b["n"] += 1
+        b["score"] += s["score"]
+        b["expected"] += s["expected"]
+        b["actual"] += s["actual"]
+        b["dev"] += s["dev"]
+        if s["directional"] is not None:
+            b["dir_n"] += 1
+            b["dir_hit"] += 1 if s["directional"] else 0
+
+    out_codes = []
+    for b in by_code.values():
+        n = b["n"]
+        out_codes.append({
+            "code": b["code"], "name": b["name"], "n": n,
+            "avg_score": round(b["score"] / n, 1),
+            "avg_expected": round(b["expected"] / n, 2),
+            "avg_actual": round(b["actual"] / n, 2),
+            "avg_dev": round(b["dev"] / n, 2),
+            "hit_rate": round(b["dir_hit"] / b["dir_n"] * 100) if b["dir_n"] else None,
+            "dir_n": b["dir_n"],
+        })
+    out_codes.sort(key=lambda x: (x["avg_dev"]))   # 偏差最负（最乐观）的排前
+
+    devs = [s["dev"] for s in samples]
+    scores = [s["score"] for s in samples]
+    dirs = [s["directional"] for s in samples if s["directional"] is not None]
+    summary = {
+        "n": len(samples),
+        "codes": len(by_code),
+        "anchor": round(anchor, 2),
+        "avg_score": round(sum(scores) / len(scores), 1),
+        "avg_dev": round(sum(devs) / len(devs), 2),
+        "mae_dev": round(sum(abs(x) for x in devs) / len(devs), 2),
+        "dir_hit_rate": round(sum(1 for x in dirs if x) / len(dirs) * 100) if dirs else None,
+        "dir_n": len(dirs),
+    }
+    return {"anchor": round(anchor, 2), "n": len(samples), "horizon": tag,
+            "summary": summary, "by_code": out_codes,
+            "latest": latest_review_date(db), "dates": len(set(s["date"] for s in samples))}

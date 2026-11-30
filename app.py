@@ -2781,6 +2781,18 @@ def quickround_generate(body: Optional[dict] = None, u: User = Depends(get_curre
     return {"ok": not error, "error": error, "run": _quickround_run_out(run)}
 
 
+@app.get("/api/quickround/backtest")
+def quickround_backtest(days: Optional[int] = None, horizon: str = "t1",
+                        u: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """共识回测：历史净方向分 vs 实际收益的偏差（方向+幅度）。
+
+    days 不传 = 全量成熟样本（历史校准，不套 20 天窗口）；horizon=t1/t5。
+    数据来自 rt_reviews（含手工/合并版采纳的全部判断），
+    与实验页合并版共用同一套判定口径，便于 A/B 对照「一次调用」的共识是否更准。
+    """
+    return rtreview.consensus_backtest(db, days=days or 0, horizon=horizon)
+
+
 @app.post("/api/quickround/adopt")
 def quickround_adopt(body: Optional[dict] = None, u: User = Depends(get_current_user),
                      db: Session = Depends(get_db)):

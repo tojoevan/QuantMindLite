@@ -25,6 +25,14 @@ async function renderQuickRound() {
         <div class="panel"><h3>合并版 · 一次调用</h3><div id="qr-merged" class="muted">加载中…</div></div>
         <div class="panel"><h3>原版 · 席位原文</h3><div id="qr-original" class="muted">加载中…</div></div>
       </div>
+      <div class="panel" id="qr-bt-panel">
+        <h3>共识回测 <span class="muted">净方向分 vs 实际市场收益 · 全部观点日（含手工/合并版）</span>
+          <select id="qr-bt-horizon" class="rt-date-sel" title="判定窗口">
+            <option value="t1">T+1</option><option value="t5">T+5</option>
+          </select>
+        </h3>
+        <div id="qr-bt-body"><span class="muted">加载中…</span></div>
+      </div>
     </div>`;
   document.getElementById("qr-date").onchange = () => qrLoad();
   const run = document.getElementById("qr-run");
@@ -33,7 +41,9 @@ async function renderQuickRound() {
   const adopt = document.getElementById("qr-adopt");
   adopt.classList.toggle("hidden", !(me && me.is_admin));
   adopt.onclick = qrAdopt;
+  document.getElementById("qr-bt-horizon").onchange = () => qrLoadBacktest();
   await qrLoad();
+  await qrLoadBacktest();
 }
 
 async function qrLoad() {
@@ -140,4 +150,58 @@ async function qrAdopt() {
   } finally {
     btn.disabled = false;
   }
+}
+
+// ===== 共识回测块：净方向分 vs 实际收益（方向 + 幅度偏差）=====
+async function qrLoadBacktest() {
+  const el = document.getElementById("qr-bt-body");
+  if (!el) return;
+  const horizon = document.getElementById("qr-bt-horizon").value;
+  try {
+    const r = await API("GET", "/api/quickround/backtest?horizon=" + encodeURIComponent(horizon));
+    qrPaintBacktest(r);
+  } catch (e) {
+    el.innerHTML = `<span class="muted">回测加载失败：${escapeHtml(e.message)}</span>`;
+  }
+}
+
+function qrPaintBacktest(r) {
+  const el = document.getElementById("qr-bt-body");
+  if (!el) return;
+  if (!r || !r.n) {
+    el.innerHTML = '<div class="muted">暂无成熟样本（需要已到期的观点日与真实行情）。</div>';
+    return;
+  }
+  const s = r.summary || {};
+  const sign = (v) => (v > 0 ? "+" : "") + v;
+  // 偏差为负 = 共识比市场乐观（追高风险）；正 = 市场更强（共识保守）
+  const cards = [
+    ["样本", `${s.n ?? r.n} 条 / ${s.codes ?? "—"} 标的 / ${r.dates ?? "—"} 日`],
+    ["满幅锚点 ANCHOR", `${r.anchor}%`],
+    ["平均净方向分", sign(s.avg_score)],
+    ["平均偏差", `${sign(s.avg_dev)}%`],
+    ["平均绝对偏差", `${s.mae_dev}%`],
+    ["方向一致率", s.dir_hit_rate == null ? "—" : `${s.dir_hit_rate}% (${s.dir_n}条)`],
+  ].map(([k, v]) => `<div class="rt-index"><div class="name">${k}</div><div class="val">${escapeHtml(String(v))}</div></div>`).join("");
+  const note = `<p class="muted">净方向分 −100~+100（置信×命中率加权）。预期收益 = 净分/100 × ${r.anchor}%（锚点=历史|收益|P90）。
+    偏差 = 实际 − 预期：<span class="neg">负值=共识偏乐观（追高风险）</span>，<span class="pos">正值=市场更强（共识偏保守）</span>。
+    方向一致率只统计明确方向样本（|净分|≥10 且 |收益|≥0.5%）。数据截至 ${escapeHtml(r.latest || "—")}。</p>`;
+  const rows = (r.by_code || []).map(b => {
+    const dv = b.avg_dev;
+    const dcls = dv < 0 ? "neg" : (dv > 0 ? "pos" : "muted");
+    return `<tr>
+      <td>${escapeHtml(b.name || b.code)} <span class="muted">${escapeHtml(b.code)}</span></td>
+      <td>${b.n}</td>
+      <td class="${b.avg_score > 0 ? "pos" : (b.avg_score < 0 ? "neg" : "muted")}">${sign(b.avg_score)}</td>
+      <td>${sign(b.avg_expected)}%</td>
+      <td>${sign(b.avg_actual)}%</td>
+      <td class="${dcls}">${sign(dv)}%</td>
+      <td>${b.hit_rate == null ? "—" : b.hit_rate + "%"}</td>
+    </tr>`;
+  }).join("");
+  el.innerHTML = `<div class="rt-indices">${cards}</div>${note}
+    <div class="table-wrap"><table class="qr-table">
+      <thead><tr><th>标的</th><th>样本</th><th>净方向分</th><th>预期收益</th><th>实际收益</th><th>偏差</th><th>方向一致</th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="7" class="muted">无明细</td></tr>'}</tbody>
+    </table></div>`;
 }
