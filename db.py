@@ -562,6 +562,28 @@ class WatchlistItem(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
 
+class QuickRoundRun(Base):
+    """合并版圆桌实验页：一次 LLM 调用产出全部席位短评。
+
+    独立表，不写 roundtable_posts —— 旧圆桌页与其复盘链路保持原样，便于 A/B 对照。
+    date 唯一（北京时间），重跑覆盖当日结果。
+    """
+    __tablename__ = "quickround_runs"
+    __table_args__ = (UniqueConstraint("date", name="uq_quickround_date"),)
+    id = Column(Integer, primary_key=True)
+    date = Column(String(10), nullable=False)
+    provider = Column(String(32), default="")
+    model = Column(String(64), default="")
+    seats_json = Column(Text, default="")          # 解析后的席位短评 JSON 数组
+    raw = Column(Text, default="")                 # 模型原文（解析失败时排查用）
+    prompt_tokens = Column(Integer, default=0)
+    completion_tokens = Column(Integer, default=0)
+    duration_ms = Column(Integer, default=0)
+    via_relay = Column(Integer, default=0)
+    error = Column(Text, default="")
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
 Base.metadata.create_all(engine)
 
 # ---- 兼容已存在的数据库：补加新列（SQLite 不支持 ALTER ADD COLUMN 进 create_all 自动迁移）----

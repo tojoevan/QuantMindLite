@@ -1639,3 +1639,21 @@ td.chief-dev { font-variant-numeric: tabular-nums; }
 .wl-collapsed .wl-collapse-body { display: none; }
 /* 折叠态去掉标题下边距，让面板收成一条紧凑的标题栏 */
 .wl-collapsed .wl-collapse-head { margin-bottom: 0; }
+
+/* ===== 合并版圆桌实验页（#/quickround）===== */
+.qr-bar { display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; margin-bottom: var(--sp-2); }
+.qr-bar label { display: inline-flex; align-items: center; gap: var(--sp-2); color: var(--muted); font-size: var(--fs-sm); }
+.qr-bar input[type="date"] { padding: 5px 8px; }
+.qr-grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-4); margin-top: var(--sp-4); align-items: start; }
+.qr-error { margin-top: var(--sp-2); padding: var(--sp-2) var(--sp-3); border-left: 3px solid var(--yellow);
+  background: rgba(210,153,34,.10); color: var(--text); font-size: var(--fs-sm); line-height: 1.6; }
+.qr-seat { border: 1px solid var(--border); border-radius: var(--radius-md); padding: var(--sp-2) var(--sp-3); margin-bottom: var(--sp-2); }
+.qr-seat summary { cursor: pointer; font-size: var(--fs-sm); color: var(--text); }
+.qr-seat summary .muted { margin-left: var(--sp-2); }
+.qr-view-text { font-size: var(--fs-sm); line-height: 1.7; color: var(--text-2); white-space: pre-wrap; margin: var(--sp-2) 0; }
+.qr-table { width: 100%; border-collapse: collapse; font-size: var(--fs-xs); }
+.qr-table th, .qr-table td { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--border); }
+.qr-table th { color: var(--muted); font-weight: 500; }
+.qr-dir.qr-up { color: var(--red); }
+.qr-dir.qr-down { color: var(--green); }
+@media (max-width: 900px) { .qr-grid { grid-template-columns: 1fr; } }

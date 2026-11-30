@@ -14,11 +14,11 @@ function navDefault() { return "news"; }
 // 用 hash 而非真实路径：后端 StaticFiles(html=True) 只对 / 返回 index.html，
 // 真实路径（/roundtable）会 404，需要同时改 FastAPI 与线上 nginx；hash 零后端改动，
 // 且同样支持刷新/后退/收藏/分享。
-const ROUTES = ["news", "roundtable", "forum", "dashboard", "watchlist", "chief", "about", "users", "project"];
+const ROUTES = ["news", "roundtable", "quickround", "forum", "dashboard", "watchlist", "chief", "about", "users", "project"];
 
 // 需要登录的视图：游客落到登录门禁（保留原引导行为），但不改写 URL——
 // 直链 #/roundtable 时保留 hash，登录成功后 enterApp 会按 URL 直接进圆桌。
-function viewNeedsAuth(name) { return name === "roundtable" || name === "forum" || name === "chief" || name === "watchlist"; }
+function viewNeedsAuth(name) { return name === "roundtable" || name === "quickround" || name === "forum" || name === "chief" || name === "watchlist"; }
 
 // 视图 → hash（无视图时为空串）
 function viewHash(v) {
@@ -125,6 +125,8 @@ async function showView(name, arg, opts) {
       break;
     case "roundtable":
       currentView = { name, arg: null }; markNavActive(name); await renderRoundtable(); break;
+    case "quickround":
+      currentView = { name, arg: null }; markNavActive(name); await renderQuickRound(); break;
     case "forum":
       // arg = 主题 id：有值进帖子详情（#/forum/<id>），无值进列表（#/forum）
       currentView = { name, arg: arg ?? null }; markNavActive(name); await renderForum(arg ?? null); break;
@@ -406,6 +408,7 @@ function bindNav() {
   const entries = [
     ["btn-news", "news"], ["drawer-news", "news"],
     ["btn-roundtable", "roundtable"], ["drawer-roundtable", "roundtable"],
+    ["drawer-quickround", "quickround"],
     ["btn-forum", "forum"], ["drawer-forum", "forum"],
     ["btn-dashboard", "dashboard"], ["drawer-dashboard", "dashboard"],
     ["btn-watchlist", "watchlist"], ["drawer-watchlist", "watchlist"],

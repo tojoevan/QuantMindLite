@@ -32,7 +32,7 @@ from db import (
     User, Session as SessionModel, PasswordResetRequest,
     RoundtableSeat, RoundtablePost, RoundtableStyle, ForumThread, ForumPost, Setting,
     NewsFeed, NewsItem, NewsInjectLog, NewsDigest, SettleReport, LLMCallLog,
-    RtAnalysis,
+    RtAnalysis, QuickRoundRun,
     ChiefGoal, ChiefSession, ChiefTurn, ChiefAction, WatchlistItem,
 )
 from models import (
@@ -2639,6 +2639,144 @@ def rt_review_refresh(u: User = Depends(get_current_user), db: Session = Depends
     pend = sum(x["pending"] for x in seats)
     return {"ok": True, "refreshed": n, "effective_samples": eff,
             "still_pending": pend, "seat_stats": seats}
+
+
+# ---------------- 合并版圆桌实验页（一次调用出全部席位）----------------
+# 独立表、独立页面，不写 roundtable_posts / chief / rtreview，旧页零影响。
+
+
+def _quickround_brief(u, db, date_s: str):
+    """一份共享简报：大盘 + 持仓 + 资讯 + 席位设定，全部席位共用。"""
+    snap = _build_snapshot(u, db)
+    items = _select_news_injection(u, db, date_s) or []
+    seats = (db.query(RoundtableSeat).filter(RoundtableSeat.enabled == 1)
+             .order_by(RoundtableSeat.sort, RoundtableSeat.id).all())
+    L = [f"# 共享简报（{date_s}）", "## 大盘"]
+    for idx in snap.get("indices") or []:
+        chg = f"{idx['chg_pct']:+.2f}%" if idx.get("chg_pct") is not None else "涨跌未知"
+        L.append(f"- {idx['name']} {idx.get('close')}（{chg}）")
+    L.append("## 我的持仓")
+    for h in snap.get("holdings") or []:
+        L.append(f"- {h['name']}（{h['code'] or h['market']}）：现价 {h.get('latest_close')}，"
+                 f"收益率 {h.get('return_pct')}%，今日 {h.get('day_chg_pct')}%")
+    L.append(newsai.news_prompt_block(items))
+    L.append("## 席位设定（必须逐个输出，不得遗漏或增加）")
+    for s in seats:
+        persona = _resolve_persona(s, db)
+        L.append(f"- seat_id={s.id}｜{s.name}｜定位：{s.role or '—'}｜风格：{(persona or '')[:400]}")
+    return "\n".join(L), seats, items
+
+
+_QUICKROUND_SPEC = """只输出一个 JSON 对象，不要 Markdown 代码块、不要任何解释文字。格式：
+{"seats":[{"seat_id":1,"name":"稳健配置","view":"120-180字观点","judgments":[{"code":"600519","name":"贵州茅台","direction":"up|down|hold|observe","basis":"资讯2","confidence":"高|中|低"}]}]}
+硬性要求：
+- seats 必须与「席位设定」一一对应，数量一致，seat_id 和 name 原样照抄；
+- view 严格控制在 120-180 字，是该席位独立短评，须体现风格差异，不要八个人说同一句话；
+- judgments **最多 3 条**，只写该席位最有把握的 3 个标的；方向只能是 up/down/hold/observe；
+  basis 引用资讯编号或写「纯技术面判断」；
+- 不确定就不写，不要编造。输出务必完整收尾到最后一个 ]}。"""
+
+
+def _quickround_parse(text: str):
+    s = (text or "").strip()
+    if s.startswith("```"):
+        s = s.split("```", 2)[1]
+        if s.lstrip().startswith("json"):
+            s = s.lstrip()[4:]
+    i, j = s.find("{"), s.rfind("}")
+    if i < 0 or j <= i:
+        return None
+    s = s[i:j + 1]
+    # 实测模型偶发把数字字段写成 "seat_id":7"（多一个尾巴引号），定点修复
+    s = re.sub(r'("seat_id"\s*:\s*\d+)\s*"', r'\1', s)
+    try:
+        obj = json.loads(s)
+    except Exception:
+        return None
+    rows = obj.get("seats") if isinstance(obj, dict) else None
+    return rows if isinstance(rows, list) and rows else None
+
+
+def _quickround_run_out(r: QuickRoundRun) -> dict:
+    return {"date": r.date, "provider": r.provider, "model": r.model,
+            "seats": json.loads(r.seats_json) if r.seats_json else [],
+            "raw": r.raw or "", "error": r.error or "",
+            "prompt_tokens": r.prompt_tokens or 0, "completion_tokens": r.completion_tokens or 0,
+            "duration_ms": r.duration_ms or 0, "via_relay": r.via_relay or 0,
+            "created_at": r.created_at.isoformat() if r.created_at else None}
+
+
+@app.get("/api/quickround")
+def quickround_get(date: Optional[str] = None, u: User = Depends(get_current_user),
+                   db: Session = Depends(get_db)):
+    """合并版结果 + 同日原版 8 席位原文（只读），供 A/B 对照。"""
+    date_s = date or _cn_today()
+    run = db.query(QuickRoundRun).filter(QuickRoundRun.date == date_s).first()
+    original = (db.query(RoundtablePost, RoundtableSeat.name)
+                .join(RoundtableSeat, RoundtableSeat.id == RoundtablePost.seat_id)
+                .filter(RoundtablePost.date == date_s)
+                .order_by(RoundtableSeat.sort, RoundtableSeat.id).all())
+    return {"date": date_s, "run": _quickround_run_out(run) if run else None,
+            "original": [{"seat_id": p.seat_id, "name": n or "", "content": p.content or "",
+                          "source": p.source or "manual",
+                          "updated_at": p.updated_at.isoformat() if p.updated_at else None}
+                         for p, n in original]}
+
+
+@app.post("/api/quickround/generate")
+def quickround_generate(body: Optional[dict] = None, u: User = Depends(get_current_user),
+                        db: Session = Depends(get_db)):
+    """一次 LLM 调用生成全部启用席位的短评；只写 quickround_runs。"""
+    if not u.is_admin:
+        raise HTTPException(403, "forbidden")
+    date_s = ((body or {}).get("date") or "").strip() or _cn_today()
+    brief, seats, _items = _quickround_brief(u, db, date_s)
+    if not seats:
+        raise HTTPException(400, "没有启用的席位")
+
+    provider = (seats[0].provider or "deepseek").strip()
+    conf = _get_llm_conf(db, provider)
+    conf.update(_llm_route(db, conf["base_url"]))
+    if not conf.get("model"):
+        conf["model"] = (PROVIDER_DEFAULTS.get(provider) or {}).get("model", "")
+    if not conf.get("api_key"):
+        raise HTTPException(400, f"服务商「{provider}」未配置 API Key")
+    if not conf.get("model"):
+        raise HTTPException(400, f"服务商「{provider}」未指定模型")
+
+    stats = {}
+    raw, error = "", ""
+    try:
+        raw = chat_complete(
+            conf["base_url"], conf["api_key"], conf["model"],
+            [{"role": "system", "content": "你是投资圆桌的主持人，严格按用户给的 JSON 规格输出，不要多余文字。"},
+             {"role": "user", "content": brief + "\n\n" + _QUICKROUND_SPEC}],
+            timeout=180, max_tokens=7000, temperature=0.4, stats=stats,
+            via_relay=conf.get("via_relay") or "", relay_key=conf.get("relay_key") or "",
+            disable_thinking=bool(conf.get("disable_thinking")))
+    except Exception as e:
+        error = f"{type(e).__name__}: {e}"
+
+    rows = _quickround_parse(raw) if not error else None
+    if not rows and not error:
+        error = "模型输出无法解析为席位 JSON（原文已保存）"
+
+    run = db.query(QuickRoundRun).filter(QuickRoundRun.date == date_s).first()
+    if not run:
+        run = QuickRoundRun(date=date_s)
+        db.add(run)
+    run.provider = provider
+    run.model = conf["model"]
+    run.raw = raw[:20000]
+    run.seats_json = json.dumps(rows, ensure_ascii=False) if rows else ""
+    run.error = error[:1000]
+    run.prompt_tokens = int(stats.get("prompt_tokens") or 0)
+    run.completion_tokens = int(stats.get("completion_tokens") or 0)
+    run.duration_ms = int(stats.get("duration_ms") or 0)
+    run.via_relay = int(bool(conf.get("via_relay")))
+    db.commit()
+    db.refresh(run)
+    return {"ok": not error, "error": error, "run": _quickround_run_out(run)}
 
 
 @app.get("/api/roundtable/analysis")
