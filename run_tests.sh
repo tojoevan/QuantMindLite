@@ -41,6 +41,7 @@ REQUIRED=(
   test_quickround_adopt_api.py  # 一键采纳接口：观点/复盘/论坛三表联动 + 幂等
   test_consensus_backtest.py    # 净方向分加权 + 回测偏差/方向一致率
   test_consensus_read.py        # 回测解读程序生成 + 按日存储唯一性
+  test_trade_log.py             # 调仓记录：净分/收益自动带 + 落库
 )
 # 可选项：依赖生产库副本 /tmp/prod-quantweb.db，缺失时测试自己 exit 2
 OPTIONAL=(

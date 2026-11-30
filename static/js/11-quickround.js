@@ -41,6 +41,18 @@ async function renderQuickRound() {
         </h3>
         <div id="qr-read-body"><span class="muted">加载中…</span></div>
       </div>
+      <div class="panel" id="qr-trade-panel">
+        <h3>调仓记录 <span class="muted">点选动作即记，净分与 T+1 收益自动带</span></h3>
+        <div class="qr-trade-bar">
+          <select id="qr-trade-code" class="rt-date-sel" title="标的"></select>
+          <button class="qr-act" data-act="跟" type="button">跟</button>
+          <button class="qr-act" data-act="不跟" type="button">不跟</button>
+          <button class="qr-act" data-act="无关" type="button">无关</button>
+          <input type="text" id="qr-trade-reason" placeholder="理由（一句话，可留空）" maxlength="300">
+          <button class="btn-mini" id="qr-trade-add" type="button">记一笔</button>
+        </div>
+        <div id="qr-trade-list" class="qr-trade-list"><span class="muted">加载中…</span></div>
+      </div>
     </div>`;
   document.getElementById("qr-date").onchange = () => qrLoad();
   const run = document.getElementById("qr-run");
@@ -57,9 +69,17 @@ async function renderQuickRound() {
   post.classList.toggle("hidden", !isAdmin);
   pre.onclick = () => qrGenerateRead("pre");
   post.onclick = () => qrGenerateRead("post");
+  document.querySelectorAll("#qr-trade-panel .qr-act").forEach(b => {
+    b.onclick = () => {
+      document.querySelectorAll("#qr-trade-panel .qr-act").forEach(x => x.classList.remove("on"));
+      b.classList.add("on");
+    };
+  });
+  document.getElementById("qr-trade-add").onclick = qrTradeAdd;
   await qrLoad();
   await qrLoadBacktest();
   await qrLoadReads();
+  await qrLoadTrades();
 }
 
 async function qrLoad() {
@@ -290,5 +310,62 @@ async function qrGenerateRead(session) {
   } finally {
     // 按钮状态统一按实际存档刷新：成功→禁用，失败→恢复可点
     await qrLoadReads(qrToday() + "|" + session);
+  }
+}
+
+// ===== 调仓记录：点选落库，净分/收益自动带 =====
+async function qrLoadTrades() {
+  const list = document.getElementById("qr-trade-list");
+  const sel = document.getElementById("qr-trade-code");
+  if (!list || !sel) return;
+  try {
+    const r = await API("GET", "/api/quickround/trades");
+    const opts = r.options || [];
+    const keep = sel.value;
+    sel.innerHTML = opts.length
+      ? opts.map(o => `<option value="${escapeHtml(o.code)}">${escapeHtml(o.name || o.code)} · 净分 ${o.score > 0 ? "+" : ""}${o.score}</option>`).join("")
+      : '<option value="">暂无标的</option>';
+    if (keep && opts.some(o => o.code === keep)) sel.value = keep;
+    const rows = (r.items || []).map(x => {
+      const actCls = x.action === "跟" ? "pos" : (x.action === "不跟" ? "neg" : "muted");
+      const sc = x.net_score == null ? "—" : (x.net_score > 0 ? "+" : "") + x.net_score;
+      const rt = x.ret_t1 == null ? "—" : (x.ret_t1 > 0 ? "+" : "") + x.ret_t1 + "%";
+      return `<tr>
+        <td>${escapeHtml(x.date)} <span class="muted">${escapeHtml(x.session === "pre" ? "盘前" : "盘后")}</span></td>
+        <td>${escapeHtml(x.name || x.code)} <span class="muted">${escapeHtml(x.code)}</span></td>
+        <td class="${actCls}">${escapeHtml(x.action)}</td>
+        <td>${sc}</td>
+        <td>${rt}</td>
+        <td>${escapeHtml(x.reason || "")}</td>
+      </tr>`;
+    }).join("");
+    list.innerHTML = `<div class="table-wrap"><table class="qr-table">
+      <thead><tr><th>日期</th><th>标的</th><th>动作</th><th>净分</th><th>T+1</th><th>理由</th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="6" class="muted">尚无记录。选标的、点动作、写理由，提交即可。</td></tr>'}</tbody>
+    </table></div>`;
+  } catch (e) {
+    list.innerHTML = `<span class="muted">记录加载失败：${escapeHtml(e.message)}</span>`;
+  }
+}
+
+async function qrTradeAdd() {
+  const sel = document.getElementById("qr-trade-code");
+  const on = document.querySelector("#qr-trade-panel .qr-act.on");
+  const reason = document.getElementById("qr-trade-reason");
+  const btn = document.getElementById("qr-trade-add");
+  if (!sel || !sel.value) { showToast("请先选标的"); return; }
+  if (!on) { showToast("请选择动作：跟 / 不跟 / 无关"); return; }
+  btn.disabled = true;
+  try {
+    const r = await API("POST", "/api/quickround/trades",
+      { code: sel.value, action: on.dataset.act, reason: reason.value, session: "post" });
+    showToast(`已记录 · 净分 ${r.net_score > 0 ? "+" : ""}${r.net_score}`);
+    reason.value = "";
+    document.querySelectorAll("#qr-trade-panel .qr-act").forEach(x => x.classList.remove("on"));
+    await qrLoadTrades();
+  } catch (e) {
+    showToast("记录失败：" + e.message);
+  } finally {
+    btn.disabled = false;
   }
 }

@@ -605,6 +605,21 @@ class ConsensusRead(Base):
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
+class TradeLog(Base):
+    """调仓记录：实验页点选落库。净分/收益由后端从共识回测自动带，用户只选动作和填理由。"""
+    __tablename__ = "trade_logs"
+    id = Column(Integer, primary_key=True)
+    date = Column(String(10), nullable=False, index=True)       # 记录日（北京时间）
+    session = Column(String(8), nullable=False)                 # pre/post，跟解读时段对应
+    code = Column(String(16), nullable=False)
+    name = Column(String(80), default="")
+    action = Column(String(8), nullable=False)                  # 跟 / 不跟 / 无关
+    net_score = Column(Float, nullable=True)                    # 当时净方向分（后端自动带）
+    reason = Column(Text, default="")
+    ret_t1 = Column(Float, nullable=True)                       # T+1 实际收益（后端自动带，成熟后）
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
 Base.metadata.create_all(engine)
 
 # ---- 兼容已存在的数据库：补加新列（SQLite 不支持 ALTER ADD COLUMN 进 create_all 自动迁移）----

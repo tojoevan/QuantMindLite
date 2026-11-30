@@ -1657,3 +1657,12 @@ td.chief-dev { font-variant-numeric: tabular-nums; }
 .qr-dir.qr-up { color: var(--red); }
 .qr-dir.qr-down { color: var(--green); }
 @media (max-width: 900px) { .qr-grid { grid-template-columns: 1fr; } }
+/* 调仓记录：点选动作按钮 + 自动带净分的记录表 */
+.qr-trade-bar { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; margin: var(--sp-2) 0; }
+.qr-trade-bar select, .qr-trade-bar input[type=text] { min-width: 0; }
+.qr-trade-bar input[type=text] { flex: 1 1 180px; }
+.qr-act { border: 1px solid var(--border); background: transparent; color: var(--muted);
+  border-radius: var(--radius-sm, 4px); padding: 4px 10px; font-size: var(--fs-sm); cursor: pointer; }
+.qr-act:hover { border-color: var(--accent); color: var(--text); }
+.qr-act.on { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+.qr-trade-list { margin-top: var(--sp-2); }

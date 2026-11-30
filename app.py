@@ -32,7 +32,7 @@ from db import (
     User, Session as SessionModel, PasswordResetRequest,
     RoundtableSeat, RoundtablePost, RoundtableStyle, ForumThread, ForumPost, Setting,
     NewsFeed, NewsItem, NewsInjectLog, NewsDigest, SettleReport, LLMCallLog,
-    RtAnalysis, QuickRoundRun, ConsensusRead,
+    RtAnalysis, QuickRoundRun, ConsensusRead, TradeLog,
     ChiefGoal, ChiefSession, ChiefTurn, ChiefAction, WatchlistItem,
 )
 from models import (
@@ -2847,6 +2847,53 @@ def quickround_read_generate(body: Optional[dict] = None,
     db.commit()
     db.refresh(row)
     return {"ok": True, "read": _read_out(row)}
+
+
+def _trade_options(db):
+    """从共识回测取标的清单 + 自动净分/收益，供点选表单下拉用。"""
+    bt = rtreview.consensus_backtest(db, days=0, horizon="t1")
+    return [{"code": c["code"], "name": c["name"], "score": c["avg_score"],
+             "ret_t1": c["avg_actual"]} for c in bt.get("by_code", [])]
+
+
+@app.get("/api/quickround/trades")
+def quickround_trades(date: Optional[str] = None, session: Optional[str] = None,
+                      u: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """调仓记录：默认列最近 50 条；带 date/session 过滤。附 options 供表单下拉。"""
+    q = db.query(TradeLog)
+    if date:
+        q = q.filter(TradeLog.date == date)
+    if session in ("pre", "post"):
+        q = q.filter(TradeLog.session == session)
+    rows = q.order_by(TradeLog.created_at.desc()).limit(50).all()
+    return {"items": [{
+        "id": r.id, "date": r.date, "session": r.session, "code": r.code, "name": r.name,
+        "action": r.action, "net_score": r.net_score, "reason": r.reason, "ret_t1": r.ret_t1,
+        "created_at": r.created_at.isoformat() if r.created_at else None} for r in rows],
+        "options": _trade_options(db)}
+
+
+@app.post("/api/quickround/trades")
+def quickround_trade_add(body: dict, u: User = Depends(get_current_user),
+                         db: Session = Depends(get_db)):
+    """记一笔：用户只传 code/action/reason（可选 session），净分与 T+1 收益后端自动带。"""
+    code = (body.get("code") or "").strip()
+    action = (body.get("action") or "").strip()
+    if not code or action not in ("跟", "不跟", "无关"):
+        raise HTTPException(400, "code 必填，action 必须是 跟/不跟/无关")
+    sess = body.get("session") or "post"
+    sess = sess if sess in ("pre", "post") else "post"
+    opts = {o["code"]: o for o in _trade_options(db)}
+    o = opts.get(code)
+    if not o:
+        raise HTTPException(400, "该标的不在共识回测标的中，无法自动带净分")
+    row = TradeLog(date=_cn_today(), session=sess, code=code, name=o["name"],
+                   action=action, net_score=o["score"], ret_t1=o["ret_t1"],
+                   reason=(body.get("reason") or "").strip()[:300])
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return {"ok": True, "id": row.id, "net_score": row.net_score, "ret_t1": row.ret_t1}
 
 
 @app.post("/api/quickround/adopt")
