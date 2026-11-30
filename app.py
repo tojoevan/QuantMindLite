@@ -32,7 +32,7 @@ from db import (
     User, Session as SessionModel, PasswordResetRequest,
     RoundtableSeat, RoundtablePost, RoundtableStyle, ForumThread, ForumPost, Setting,
     NewsFeed, NewsItem, NewsInjectLog, NewsDigest, SettleReport, LLMCallLog,
-    RtAnalysis, QuickRoundRun,
+    RtAnalysis, QuickRoundRun, ConsensusRead,
     ChiefGoal, ChiefSession, ChiefTurn, ChiefAction, WatchlistItem,
 )
 from models import (
@@ -2791,6 +2791,62 @@ def quickround_backtest(days: Optional[int] = None, horizon: str = "t1",
     与实验页合并版共用同一套判定口径，便于 A/B 对照「一次调用」的共识是否更准。
     """
     return rtreview.consensus_backtest(db, days=days or 0, horizon=horizon)
+
+
+def _read_out(row):
+    return {"date": row.date, "horizon": row.horizon, "content": row.content,
+            "created_at": row.created_at.isoformat() if row.created_at else None,
+            "updated_at": row.updated_at.isoformat() if row.updated_at else None}
+
+
+@app.get("/api/quickround/reads")
+def quickround_reads(horizon: str = "t1", date: Optional[str] = None,
+                     u: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """回测解读档案：按「生成日」存的快照，可下拉切换回看。
+
+    不传 date = 返回历史日期列表 + 最新一份；传 date = 返回那天那份原文。
+    """
+    tag = horizon if horizon in ("t1", "t5") else "t1"
+    q = db.query(ConsensusRead).filter(ConsensusRead.horizon == tag)
+    if date:
+        row = q.filter(ConsensusRead.date == date).first()
+        if not row:
+            raise HTTPException(404, "该日暂无解读")
+        return _read_out(row)
+    rows = q.order_by(ConsensusRead.date.desc()).all()
+    return {"dates": [r.date for r in rows],
+            "latest": _read_out(rows[0]) if rows else None}
+
+
+@app.post("/api/quickround/reads/generate")
+def quickround_read_generate(body: Optional[dict] = None,
+                             u: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """生成当日解读快照（管理员）：基于当前回测数据纯程序生成，零 LLM。
+
+    按 (生成日, horizon) 幂等覆盖——同一天重新生成会刷新为最新数据的结论。
+    """
+    if not u.is_admin:
+        raise HTTPException(403, "forbidden")
+    tag = ((body or {}).get("horizon") or "t1")
+    tag = tag if tag in ("t1", "t5") else "t1"
+    bt = rtreview.consensus_backtest(db, days=0, horizon=tag)
+    content = rtreview.interpret_backtest(bt)
+    snap = json.dumps({"summary": bt.get("summary") or {}, "anchor": bt.get("anchor"),
+                       "n": bt.get("n"), "dates": bt.get("dates"),
+                       "latest": bt.get("latest")}, ensure_ascii=False)
+    today = _cn_today()
+    row = (db.query(ConsensusRead)
+           .filter(ConsensusRead.date == today, ConsensusRead.horizon == tag).first())
+    if row:
+        row.content = content
+        row.snapshot_json = snap
+        row.updated_at = datetime.utcnow()
+    else:
+        row = ConsensusRead(date=today, horizon=tag, content=content, snapshot_json=snap)
+        db.add(row)
+    db.commit()
+    db.refresh(row)
+    return {"ok": True, "read": _read_out(row)}
 
 
 @app.post("/api/quickround/adopt")

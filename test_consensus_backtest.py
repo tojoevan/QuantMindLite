@@ -82,5 +82,15 @@ bt1 = rtreview.consensus_backtest(db, days=1, horizon="t1")
 check(bt1["n"] > 0, "days=1 且成熟日远在过去时，仍能取到成熟样本（实得 %s）" % bt1["n"])
 check(bt1.get("dates", 0) > 0, "返回含 dates 字段（非空分支）")
 
+print("== latest 指向成熟日而非全表最新日 ==")
+# 造一条比成熟日更晚、尚未结算的记录（与线上 12-01 pending 同构）
+db.add(RtReview(date="2026-11-25", seat_id=1, code="PENDING", name="未结算",
+                direction="up", confidence="高", ret_t1=None, verdict_t1="pending"))
+db.commit()
+bt2 = rtreview.consensus_backtest(db, days=0, horizon="t1")
+check(bt2["latest"] == D, "latest=%s 指向成熟日 %s，而非未结算的 11-25" % (bt2["latest"], D))
+bt3 = rtreview.consensus_backtest(db, days=1, horizon="t1")
+check(bt3["latest"] == D, "窗口分支的 latest 同样是成熟日")
+
 print("\n通过 %s / 失败 %s" % (ok, fail))
 raise SystemExit(1 if fail else 0)

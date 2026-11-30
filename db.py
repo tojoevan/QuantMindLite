@@ -586,6 +586,23 @@ class QuickRoundRun(Base):
     adopted_judgments = Column(Integer, default=0)       # 采纳时写入的结构化判断数（展示用）
 
 
+class ConsensusRead(Base):
+    """共识回测解读：按「生成日」快照存储，每日每窗口一份，可回看历史。
+
+    内容由程序基于当时的回测数据生成（零 LLM），不随数据变化自动改写——
+    这样回看的永远是当天看到的那份判断，而不是被后续数据覆盖的"事后诸葛亮"。
+    """
+    __tablename__ = "consensus_reads"
+    __table_args__ = (UniqueConstraint("date", "horizon", name="uq_consensus_read_date_horizon"),)
+    id = Column(Integer, primary_key=True)
+    date = Column(String(10), nullable=False)            # 生成日（北京时间 YYYY-MM-DD）
+    horizon = Column(String(4), nullable=False, default="t1")
+    content = Column(Text, default="")                   # Markdown 解读正文
+    snapshot_json = Column(Text, default="")             # 生成时的回测 summary，供追溯
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
 Base.metadata.create_all(engine)
 
 # ---- 兼容已存在的数据库：补加新列（SQLite 不支持 ALTER ADD COLUMN 进 create_all 自动迁移）----

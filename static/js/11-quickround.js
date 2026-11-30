@@ -33,6 +33,13 @@ async function renderQuickRound() {
         </h3>
         <div id="qr-bt-body"><span class="muted">加载中…</span></div>
       </div>
+      <div class="panel" id="qr-read-panel">
+        <h3>数据解读 <span class="muted">程序生成 · 按日存档，可回看历史结论</span>
+          <select id="qr-read-date" class="rt-date-sel" title="选择解读日期"></select>
+          <button class="btn-mini" id="qr-read-gen" type="button">生成今日解读</button>
+        </h3>
+        <div id="qr-read-body"><span class="muted">加载中…</span></div>
+      </div>
     </div>`;
   document.getElementById("qr-date").onchange = () => qrLoad();
   const run = document.getElementById("qr-run");
@@ -41,9 +48,13 @@ async function renderQuickRound() {
   const adopt = document.getElementById("qr-adopt");
   adopt.classList.toggle("hidden", !(me && me.is_admin));
   adopt.onclick = qrAdopt;
-  document.getElementById("qr-bt-horizon").onchange = () => qrLoadBacktest();
+  document.getElementById("qr-bt-horizon").onchange = () => { qrLoadBacktest(); qrLoadReads(); };
+  const gen = document.getElementById("qr-read-gen");
+  gen.classList.toggle("hidden", !(me && me.is_admin));
+  gen.onclick = qrGenerateRead;
   await qrLoad();
   await qrLoadBacktest();
+  await qrLoadReads();
 }
 
 async function qrLoad() {
@@ -204,4 +215,65 @@ function qrPaintBacktest(r) {
       <thead><tr><th>标的</th><th>样本</th><th>净方向分</th><th>预期收益</th><th>实际收益</th><th>偏差</th><th>方向一致</th></tr></thead>
       <tbody>${rows || '<tr><td colspan="7" class="muted">无明细</td></tr>'}</tbody>
     </table></div>`;
+}
+
+// ===== 解读档案：程序生成、按日存储、下拉回看 =====
+async function qrLoadReads(preferDate) {
+  const body = document.getElementById("qr-read-body");
+  const sel = document.getElementById("qr-read-date");
+  if (!body || !sel) return;
+  const horizon = document.getElementById("qr-bt-horizon").value;
+  try {
+    const list = await API("GET", "/api/quickround/reads?horizon=" + encodeURIComponent(horizon));
+    const dates = list.dates || [];
+    const keep = preferDate || sel.value;
+    sel.innerHTML = dates.length
+      ? dates.map(d => `<option value="${escapeHtml(d)}">${escapeHtml(d)}</option>`).join("")
+      : '<option value="">暂无存档</option>';
+    if (keep && dates.includes(keep)) sel.value = keep;
+    sel.onchange = () => qrLoadReadOne();
+    if (!dates.length) {
+      body.innerHTML = '<div class="muted">尚无解读存档。管理员点「生成今日解读」创建第一份。</div>';
+      return;
+    }
+    await qrLoadReadOne();
+  } catch (e) {
+    body.innerHTML = `<span class="muted">解读列表加载失败：${escapeHtml(e.message)}</span>`;
+  }
+}
+
+async function qrLoadReadOne() {
+  const body = document.getElementById("qr-read-body");
+  const sel = document.getElementById("qr-read-date");
+  const d = sel && sel.value;
+  if (!body || !d) return;
+  const horizon = document.getElementById("qr-bt-horizon").value;
+  try {
+    const r = await API("GET", "/api/quickround/reads?horizon=" + encodeURIComponent(horizon)
+      + "&date=" + encodeURIComponent(d));
+    mdFill(body, r.content || "");
+    const stamp = r.updated_at || r.created_at || "";
+    body.insertAdjacentHTML("beforeend",
+      `<p class="muted">存档于 ${escapeHtml(cnTime(stamp, true) || d)} · ${escapeHtml(d)} 生成 · ${escapeHtml(r.horizon || horizon)}</p>`);
+  } catch (e) {
+    body.innerHTML = `<span class="muted">解读加载失败：${escapeHtml(e.message)}</span>`;
+  }
+}
+
+async function qrGenerateRead() {
+  const btn = document.getElementById("qr-read-gen");
+  const horizon = document.getElementById("qr-bt-horizon").value;
+  if (!btn) return;
+  btn.disabled = true;
+  btn.textContent = "生成中…";
+  try {
+    await API("POST", "/api/quickround/reads/generate", { horizon });
+    showToast("今日解读已生成");
+    await qrLoadReads(qrToday());
+  } catch (e) {
+    showToast("生成失败：" + e.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "生成今日解读";
+  }
 }

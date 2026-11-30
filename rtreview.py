@@ -674,7 +674,7 @@ def consensus_backtest(db, days: int = 0, horizon: str = "t1") -> dict:
                 .filter(getattr(RtReview, ret_field).isnot(None)).all())
     if not rows:
         return {"anchor": None, "n": 0, "horizon": tag, "dates": 0,
-                "summary": {}, "by_code": [], "latest": latest_review_date(db)}
+                "summary": {}, "by_code": [], "latest": latest_mature}
 
     rets = sorted(abs(float(getattr(r, ret_field))) for r in rows)
     p90 = rets[min(len(rets) - 1, int(len(rets) * 0.9))]
@@ -744,4 +744,121 @@ def consensus_backtest(db, days: int = 0, horizon: str = "t1") -> dict:
     }
     return {"anchor": round(anchor, 2), "n": len(samples), "horizon": tag,
             "summary": summary, "by_code": out_codes,
-            "latest": latest_review_date(db), "dates": len(set(s["date"] for s in samples))}
+            "latest": latest_mature, "dates": len(set(s["date"] for s in samples))}
+
+
+# ---------------- 5) 回测解读：纯程序生成（零 LLM） ----------------
+def interpret_backtest(bt: dict) -> str:
+    """把 consensus_backtest 的结果写成中文 Markdown 解读。
+
+    全部结论由数据算出来，不调用 LLM —— 可重复生成、零 token 成本。
+    输出结构：数据底盘 → 三点结论 → 极值标的 → 局限。
+    """
+    s = bt.get("summary") or {}
+    codes = bt.get("by_code") or []
+    n = bt.get("n") or 0
+    anchor = bt.get("anchor")
+    if not n:
+        return ("## 共识回测解读\n\n"
+                "暂无成熟样本（需要已到期的观点日与真实行情），无法生成解读。\n")
+
+    horizon = bt.get("horizon", "t1")
+    hname = "T+1" if horizon == "t1" else "T+5"
+    sign = lambda v: ("+" if v > 0 else "") + str(v)
+    lines = [
+        "## 共识回测解读",
+        "",
+        f"**数据底盘**：{n} 个「标的×日」样本，{len(codes)} 只标的，"
+        f"{bt.get('dates', '—')} 个观点日；数据截至 {bt.get('latest') or '—'}。"
+        f"满幅锚点 {anchor}%（历史 |{hname} 收益| 的 P90，净分 +100 对应预期涨一个锚点）。",
+        "",
+        "### 核心结论",
+        "",
+    ]
+
+    # ① 方向判断有没有 alpha
+    hit = s.get("dir_hit_rate")
+    dn = s.get("dir_n") or 0
+    if hit is None or dn < 10:
+        j1 = f"明确方向样本仅 {dn} 条，不足以判断方向能力，暂不下结论。"
+    elif hit >= 60:
+        j1 = f"方向一致率 **{hit}%**（{dn} 条明确方向样本）——高于抛硬币，这套共识的方向判断有优势。"
+    elif hit >= 45:
+        j1 = f"方向一致率 **{hit}%**（{dn} 条明确方向样本）——基本抛硬币水平，方向判断本身没有 alpha。"
+    else:
+        j1 = f"方向一致率 **{hit}%**（{dn} 条明确方向样本）——低于抛硬币，方向判断呈系统性反向。"
+    lines += [f"1. **方向**：{j1}", ""]
+
+    # ② 幅度校准
+    dev = s.get("avg_dev") or 0
+    mae = s.get("mae_dev")
+    if dev < -0.3:
+        j2 = (f"平均偏差 **{sign(dev)}%**、MAE {mae}%——共识系统性偏乐观："
+              "即便看空也跌得不够狠，追高风险更大。")
+    elif dev > 0.3:
+        j2 = (f"平均偏差 **{sign(dev)}%**、MAE {mae}%——共识系统性偏保守："
+              "市场实际强于预期，存在踏空。")
+    else:
+        j2 = f"平均偏差 **{sign(dev)}%**、MAE {mae}%——幅度校准尚可，没有明显系统性偏向。"
+    lines += [f"2. **幅度**：{j2}", ""]
+
+    # ③ 净分与偏差的相关性（横截面）
+    r = rho = None
+    m = len(codes)
+    if m >= 5:
+        xs = [c["avg_score"] for c in codes]
+        ys = [c["avg_dev"] for c in codes]
+        mx, my = sum(xs) / m, sum(ys) / m
+        cov = sum((a - mx) * (b - my) for a, b in zip(xs, ys))
+        vx = sum((a - mx) ** 2 for a in xs) ** 0.5
+        vy = sum((b - my) ** 2 for b in ys) ** 0.5
+        if vx > 0 and vy > 0:
+            r = cov / (vx * vy)
+        rx = sorted(range(m), key=lambda i: xs[i])
+        ry = sorted(range(m), key=lambda i: ys[i])
+        rk = [0] * m
+        rk2 = [0] * m
+        for rank, idx in enumerate(rx):
+            rk[idx] = rank
+        for rank, idx in enumerate(ry):
+            rk2[idx] = rank
+        d2 = sum((a - b) ** 2 for a, b in zip(rk, rk2))
+        rho = 1 - 6 * d2 / (m * (m * m - 1)) if m > 1 else None
+    if r is None:
+        j3 = f"标的数仅 {m} 只，样本不足，不计算相关性。"
+    elif r <= -0.5:
+        j3 = (f"净方向分与实际偏差呈**显著负相关**（Pearson **r = {r:.3f}**，"
+              f"Spearman ρ = {rho:.3f}，n={m}）——共识越极端越容易过头，"
+              f"{hname} 尺度上表现出均值回归特征：看多的跑输预期，看空的反而超预期。")
+    elif r >= 0.5:
+        j3 = (f"净方向分与偏差呈正相关（Pearson **r = {r:.3f}**，"
+              f"Spearman ρ = {rho:.3f}，n={m}）——极端判断有一定延续性。")
+    else:
+        j3 = (f"净方向分与偏差相关性弱（Pearson **r = {r:.3f}**，"
+              f"Spearman ρ = {rho:.3f}，n={m}）——没有稳定的线性关系。")
+    lines += [f"3. **极端判断**：{j3}", ""]
+
+    # 极值标的
+    lines += ["### 典型标的", "",
+              "| 标的 | 净分 | 预期 | 实际 | 偏差 | 方向命中 |",
+              "|---|---:|---:|---:|---:|---:|"]
+    top = sorted(codes, key=lambda x: x["avg_score"], reverse=True)[:3]
+    bottom = sorted(codes, key=lambda x: x["avg_score"])[:3]
+    for c in top + bottom:
+        hr = "—" if c.get("hit_rate") is None else f"{c['hit_rate']}%"
+        lines.append(
+            f"| {c['name'] or c['code']} | {sign(c['avg_score'])} | "
+            f"{sign(c['avg_expected'])}% | {sign(c['avg_actual'])}% | "
+            f"**{sign(c['avg_dev'])}%** | {hr} |")
+    lines += [
+        "",
+        "> 偏差为负 = 共识偏乐观（实际低于预期）；为正 = 共识偏保守。"
+        "方向命中只统计明确方向样本（|净分|≥10 且 |收益|≥0.5%）。",
+        "",
+        "### 局限",
+        "",
+        f"- 相关性是 {m} 只标的的横截面统计，不是时间序列策略回测，样本量偏小。",
+        f"- 仅 {dn} 条明确方向样本、{bt.get('dates', '—')} 个观点日，结论需持续跟踪验证。",
+        "- 尚未结算的观点日不纳入；后续到期后重新生成即可看到更新后的结论。",
+    ]
+    return "\n".join(lines)
