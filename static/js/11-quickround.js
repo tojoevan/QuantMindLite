@@ -56,7 +56,7 @@ function qrPaint() {
   if (run) {
     const base = `${run.provider || "—"} / ${run.model || "—"} · ${run.prompt_tokens + run.completion_tokens} tokens · ${(run.duration_ms / 1000).toFixed(1)}s`;
     meta.textContent = run.adopted_at
-      ? `${base} · 已采纳 ${String(run.adopted_at).slice(0, 16).replace("T", " ")}（${run.adopted_judgments || 0} 条判断）`
+      ? `${base} · 已采纳 ${cnTime(run.adopted_at)}（${run.adopted_judgments || 0} 条判断）`
       : base + " · 未采纳";
     err.textContent = run.error || "";
     err.classList.toggle("hidden", !run.error);
@@ -91,7 +91,7 @@ function qrPaint() {
   const posts = qrData.original || [];
   original.classList.toggle("muted", !posts.length);
   original.innerHTML = posts.length ? posts.map(p => `<details class="qr-seat">
-    <summary>${escapeHtml(p.name)} <span class="muted">${escapeHtml(p.source || "")} · ${escapeHtml((p.updated_at || "").slice(0, 16).replace("T", " "))}</span></summary>
+    <summary>${escapeHtml(p.name)} <span class="muted">${escapeHtml(p.source || "")} · ${escapeHtml(cnTime(p.updated_at))}</span></summary>
     <div class="qr-view-text">${escapeHtml(p.content || "")}</div>
   </details>`).join("") : "当日原版没有席位观点。";
 }

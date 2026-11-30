@@ -4,16 +4,8 @@
 
 let fmState = { threads: [], thread: null, seats: [], view: "list" };
 
-// 后端存 UTC naive，统一按 UTC 解析后转北京时间（UTC+8）展示
-function fmTime(iso) {
-  if (!iso) return "";
-  const s = /Z|[+-]\d\d:?\d\d$/.test(iso) ? iso : iso + "Z";
-  const d = new Date(s);
-  if (isNaN(d.getTime())) return String(iso);
-  const bj = new Date(d.getTime() + 8 * 3600 * 1000);
-  const p = (n) => String(n).padStart(2, "0");
-  return `${bj.getUTCFullYear()}-${p(bj.getUTCMonth() + 1)}-${p(bj.getUTCDate())} ${p(bj.getUTCHours())}:${p(bj.getUTCMinutes())}`;
-}
+// 后端存 UTC naive → 北京时间，统一用 01-core 的 cnTime（全站口径一致）
+function fmTime(iso) { return cnTime(iso); }
 
 // 头像是按身份类型着色的：user=主题蓝 / agent=黄 / system=中性灰
 function fmAvatar(name, type) {

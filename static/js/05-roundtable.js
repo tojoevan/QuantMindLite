@@ -644,7 +644,7 @@ function rtRenderSeats() {
       ? `风格 ${escapeHtml(s.style_name)}`
       : (s.persona ? "自定义风格" : "");
     const runMeta = post
-      ? `${post.source === "auto" ? `模型 ${escapeHtml(post.model || "—")} · ` : ""}更新于 ${escapeHtml((post.updated_at || "").replace("T", " ").slice(0, 19))}`
+      ? `${post.source === "auto" || post.source === "merged" ? `模型 ${escapeHtml(post.model || "—")} · ` : ""}更新于 ${escapeHtml(cnTime(post.updated_at, true))}`
       : "";
     const meta = [styleTag, runMeta].filter(Boolean).join(" · ");
     // 管理员可在卡片上直接手工修改 AI 名称 / AI 角色
@@ -710,7 +710,7 @@ function rtRenderAnalysis() {
   const meta = [
     `${a.seat_count || 0} 条席位观点`,
     `${escapeHtml(a.provider || "—")} · ${escapeHtml(a.model || "—")}`,
-    `更新于 ${escapeHtml((a.updated_at || "").replace("T", " ").slice(0, 19))}`,
+    `更新于 ${escapeHtml(cnTime(a.updated_at, true))}`,
   ].filter(Boolean).join(" · ");
   el.innerHTML = `
     <div class="rt-review-note">分析基于 ${escapeHtml(a.date || rtState.date || "")} 全部启用席位的观点，由配置的 LLM 交叉汇总；只呈现共识与分歧，不判定对错。</div>

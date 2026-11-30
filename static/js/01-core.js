@@ -174,3 +174,17 @@ const mdFill = (el, text) => {
   el.classList.add("md-body");
   el.innerHTML = mdRender(text);
 };
+
+// 后端时间戳统一存 UTC naive（datetime.utcnow），直接 slice 显示会差 8 小时——
+// 用户看到的是「昨天下午」而实际是「今天凌晨」。统一在这里转北京时间（UTC+8）。
+// 兼容带 Z / 时差的 ISO 字符串与不带时区的 naive 串（按 UTC 解析）。
+const cnTime = (iso, withSeconds = false) => {
+  if (!iso) return "";
+  const s = /Z|[+-]\d\d:?\d\d$/.test(iso) ? iso : iso + "Z";
+  const d = new Date(s);
+  if (isNaN(d.getTime())) return String(iso);
+  const bj = new Date(d.getTime() + 8 * 3600 * 1000);
+  const p = (n) => String(n).padStart(2, "0");
+  const base = `${bj.getUTCFullYear()}-${p(bj.getUTCMonth() + 1)}-${p(bj.getUTCDate())} ${p(bj.getUTCHours())}:${p(bj.getUTCMinutes())}`;
+  return withSeconds ? `${base}:${p(bj.getUTCSeconds())}` : base;
+};
