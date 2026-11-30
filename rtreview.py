@@ -300,6 +300,61 @@ def extract_calls(db, conf: dict, date_s: str, log=print) -> dict:
     return {"posts": len(posts), "calls": n_calls, "skipped": skipped}
 
 
+def adopt_structured(db, date_s: str, seats: list, log=None) -> dict:
+    """合并版圆桌「一键采纳」：把一次调用产出的结构化 judgments 直接写进 RtReview。
+
+    与 `review_day` 的本质差别：
+    - review_day 是「文本 → LLM 抽取 → 结构化」，8 席位各调一次 LLM；
+    - 这里 judgments 已经是结构化（code/direction/basis/confidence），零 LLM 调用。
+    资讯溯源口径与 auto 帖一致：basis 里的「资讯 N」按当日 NewsInjectLog 的 pos 映射成条目 id。
+    写入按 (date, seat_id, code) upsert；随后机械判定由 `review_date` 完成（本函数不碰判定）。
+    """
+    news_map = _injected_news(db, date_s)
+    n, skipped = 0, []
+    for s in seats:
+        if not isinstance(s, dict):
+            continue
+        try:
+            seat_id = int(s.get("seat_id"))
+        except (TypeError, ValueError):
+            skipped.append(str(s.get("name") or "?"))
+            continue
+        for j in (s.get("judgments") or []):
+            if not isinstance(j, dict):
+                continue
+            code = norm_code(str(j.get("code") or ""))
+            if not code:
+                continue
+            direction = str(j.get("direction") or "").strip().lower()
+            if direction not in DIRECTIONS:
+                direction = "observe"
+            # basis 可能是「资讯 2」或「纯技术面判断」，只取数字编号做溯源
+            ids, seen = [], set()
+            for num in re.findall(r"资讯\s*#?\s*(\d+)", str(j.get("basis") or "")):
+                it = news_map.get(int(num))
+                if it and it.id not in seen:
+                    seen.add(it.id)
+                    ids.append(it.id)
+            basis_ids = ",".join(str(x) for x in ids)
+            name = str(j.get("name") or "")[:64]
+            conf_s = str(j.get("confidence") or "").strip()[:16]
+            row = (db.query(RtReview)
+                   .filter(RtReview.date == date_s, RtReview.seat_id == seat_id,
+                           RtReview.code == code).first())
+            if row:
+                row.direction, row.name = direction, name or row.name
+                row.basis_news_ids, row.confidence = basis_ids, conf_s
+            else:
+                db.add(RtReview(date=date_s, seat_id=seat_id, code=code,
+                                name=name, direction=direction,
+                                basis_news_ids=basis_ids, confidence=conf_s))
+            n += 1
+    db.commit()
+    if log:
+        log(f"  {date_s}: 结构化采纳 {n} 条判断，跳过 {len(skipped)} 席")
+    return {"judgments": n, "skipped": skipped}
+
+
 # ---------------- 2) 机械判定 ----------------
 def review_date(db, date_s: str, log=None) -> int:
     """对某观点日的全部记录重算收益与判定（幂等，可反复跑）。返回记录数。"""

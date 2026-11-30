@@ -582,6 +582,8 @@ class QuickRoundRun(Base):
     via_relay = Column(Integer, default=0)
     error = Column(Text, default="")
     created_at = Column(DateTime, default=datetime.utcnow)
+    adopted_at = Column(DateTime, nullable=True)         # 一键采纳到原圆桌的时间；NULL=未采纳
+    adopted_judgments = Column(Integer, default=0)       # 采纳时写入的结构化判断数（展示用）
 
 
 Base.metadata.create_all(engine)
@@ -646,6 +648,18 @@ _for_add_rtp = {
 }
 for _cname, _ddl in _for_add_rtp.items():
     if _cname not in _cols_rtp:
+        with engine.connect() as _conn:
+            _conn.execute(text(_ddl))
+            _conn.commit()
+
+# quickround_runs 补列（一键采纳：adopted_at / adopted_judgments）
+_cols_qr = [c["name"] for c in _insp.get_columns("quickround_runs")]
+_for_add_qr = {
+    "adopted_at": "ALTER TABLE quickround_runs ADD COLUMN adopted_at TIMESTAMP",
+    "adopted_judgments": "ALTER TABLE quickround_runs ADD COLUMN adopted_judgments INTEGER DEFAULT 0",
+}
+for _cname, _ddl in _for_add_qr.items():
+    if _cname not in _cols_qr:
         with engine.connect() as _conn:
             _conn.execute(text(_ddl))
             _conn.commit()

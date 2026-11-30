@@ -61,6 +61,7 @@ async function renderRoundtable() {
           <p class="rt-sub">多个 AI 席位基于大盘与你的持仓独立给出建议 · 查看 <select id="rt-date-picker" class="rt-date-sel"></select></p>
         </div>
         <div class="rt-head-actions">
+          <button class="btn-mini ghost" id="rt-quickround-link" title="一次调用产出全部席位的对照实验（旧圆桌页不动）">合并版实验</button>
           <button class="btn-mini ghost" id="rt-manage-toggle">席位管理</button>
           <button class="btn-mini ghost" id="rt-style-toggle">风格模板</button>
           <button class="btn-mini ghost" id="rt-settings-toggle">AI 设置</button>
@@ -151,6 +152,7 @@ async function renderRoundtable() {
         <div class="rt-seat-body" id="rt-review-body"><span class="muted">加载中…</span></div>
       </div>
     </div>`;
+  document.getElementById("rt-quickround-link").onclick = () => showView("quickround");
   document.getElementById("rt-manage-toggle").onclick = () => {
     if (!rtState.admin) { showToast("仅管理员可管理席位"); return; }
     document.getElementById("rt-manage-panel").classList.toggle("hidden");

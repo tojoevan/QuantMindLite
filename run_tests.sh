@@ -37,6 +37,8 @@ REQUIRED=(
   test_chief_forum.py     # 主事结果同步论坛的幂等性
   test_chief_guard.py     # 会话归属校验(IDOR) + 上一期取值
   test_heartbeat.py       # 任务心跳：写入契约、原子性、判定合并
+  test_quickround_adopt.py      # 合并版采纳：结构化判断落库 + 资讯溯源 + 幂等
+  test_quickround_adopt_api.py  # 一键采纳接口：观点/复盘/论坛三表联动 + 幂等
 )
 # 可选项：依赖生产库副本 /tmp/prod-quantweb.db，缺失时测试自己 exit 2
 OPTIONAL=(

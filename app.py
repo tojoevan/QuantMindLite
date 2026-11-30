@@ -2703,6 +2703,8 @@ def _quickround_run_out(r: QuickRoundRun) -> dict:
             "raw": r.raw or "", "error": r.error or "",
             "prompt_tokens": r.prompt_tokens or 0, "completion_tokens": r.completion_tokens or 0,
             "duration_ms": r.duration_ms or 0, "via_relay": r.via_relay or 0,
+            "adopted_at": r.adopted_at.isoformat() if getattr(r, "adopted_at", None) else None,
+            "adopted_judgments": r.adopted_judgments or 0,
             "created_at": r.created_at.isoformat() if r.created_at else None}
 
 
@@ -2777,6 +2779,81 @@ def quickround_generate(body: Optional[dict] = None, u: User = Depends(get_curre
     db.commit()
     db.refresh(run)
     return {"ok": not error, "error": error, "run": _quickround_run_out(run)}
+
+
+@app.post("/api/quickround/adopt")
+def quickround_adopt(body: Optional[dict] = None, u: User = Depends(get_current_user),
+                     db: Session = Depends(get_db)):
+    """一键采纳：把合并版一次调用的结果写成正式产出，供全部下游消费。
+
+    写三张表（均为幂等 upsert）：
+    1. roundtable_posts  —— 席位观点正文（source=merged，原圆桌页直接可见）；
+    2. rt_reviews        —— 结构化 judgments 直接落库，**省掉 8 次 LLM 抽取**；
+    3. forum_threads/posts —— 复用既有存档同步（同一席位×日期一个主题帖）。
+    最后对当日跑一次机械判定（review_date，零 LLM）。不点本接口，实验数据始终独立。
+    """
+    if not u.is_admin:
+        raise HTTPException(403, "forbidden")
+    date_s = ((body or {}).get("date") or "").strip() or _cn_today()
+    run = db.query(QuickRoundRun).filter(QuickRoundRun.date == date_s).first()
+    if not run or not run.seats_json:
+        raise HTTPException(404, "当日没有可采纳的合并版结果")
+    seats = json.loads(run.seats_json)
+    if not isinstance(seats, list) or not seats:
+        raise HTTPException(400, "合并版结果为空")
+
+    posts, skipped = 0, []
+    for s in seats:
+        if not isinstance(s, dict):
+            continue
+        try:
+            seat_id = int(s.get("seat_id"))
+        except (TypeError, ValueError):
+            skipped.append(str(s.get("name") or "?"))
+            continue
+        seat = db.get(RoundtableSeat, seat_id)
+        if not seat:
+            skipped.append(str(s.get("name") or seat_id))
+            continue
+        # 拼一份可直接阅读的观点正文：席位短评 + 结构化判断明细
+        parts = [str(s.get("view") or "").strip()]
+        js = s.get("judgments") or []
+        if js:
+            lines = []
+            for j in js:
+                if not isinstance(j, dict):
+                    continue
+                lines.append("- {name}（{code}）：{dir}｜依据 {basis}｜置信 {conf}".format(
+                    name=j.get("name") or j.get("code") or "—",
+                    code=j.get("code") or "—",
+                    dir=j.get("direction") or "—",
+                    basis=j.get("basis") or "—",
+                    conf=j.get("confidence") or "—"))
+            if lines:
+                parts += ["", "**结构化判断**"] + lines
+        content = "\n".join(x for x in parts if x is not None).strip()
+        if not content:
+            skipped.append(seat.name or str(seat_id))
+            continue
+        post = _upsert_post(db, date_s, seat_id, content, "merged", run.model or "")
+        try:
+            _sync_roundtable_forum(db, post, seat, content)
+            db.commit()
+        except Exception as e:                      # 存档失败不回滚已保存的观点（与手工通道一致）
+            db.rollback()
+            logger.warning("合并版采纳同步论坛失败（seat=%s date=%s）：%s", seat_id, date_s, e)
+        posts += 1
+
+    # 结构化判断直接落 RtReview（零 LLM），再机械判定（零 LLM）
+    rev = rtreview.adopt_structured(db, date_s, seats)
+    reviewed = rtreview.review_date(db, date_s)
+
+    run.adopted_at = datetime.utcnow()
+    run.adopted_judgments = rev["judgments"]
+    db.commit()
+    return {"ok": True, "date": date_s, "posts": posts, "skipped": skipped,
+            "judgments": rev["judgments"], "reviewed": reviewed,
+            "adopted_at": run.adopted_at.isoformat()}
 
 
 @app.get("/api/roundtable/analysis")

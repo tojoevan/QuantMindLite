@@ -15,9 +15,10 @@ async function renderQuickRound() {
         <div class="qr-bar">
           <label>日期 <input type="date" id="qr-date" value="${qrToday()}"></label>
           <button class="btn-mini" id="qr-run" type="button">一次调用生成</button>
+          <button class="btn-mini" id="qr-adopt" type="button">采纳到原圆桌</button>
           <span class="muted" id="qr-meta"></span>
         </div>
-        <p class="muted">一次提示词带上全部席位设定与同一份简报，后端只调用一次 LLM。结果存独立表，原圆桌页与复盘链路不受影响。</p>
+        <p class="muted">一次提示词带上全部席位设定与同一份简报，后端只调用一次 LLM。结果存独立表；点「采纳到原圆桌」才写入正式观点与复盘，否则原页面完全不受影响。</p>
         <div id="qr-error" class="qr-error hidden"></div>
       </div>
       <div class="qr-grid">
@@ -29,6 +30,9 @@ async function renderQuickRound() {
   const run = document.getElementById("qr-run");
   run.classList.toggle("hidden", !(me && me.is_admin));
   run.onclick = qrGenerate;
+  const adopt = document.getElementById("qr-adopt");
+  adopt.classList.toggle("hidden", !(me && me.is_admin));
+  adopt.onclick = qrAdopt;
   await qrLoad();
 }
 
@@ -48,14 +52,23 @@ function qrPaint() {
   const run = qrData.run;
   const meta = document.getElementById("qr-meta");
   const err = document.getElementById("qr-error");
+  const adoptBtn = document.getElementById("qr-adopt");
   if (run) {
-    meta.textContent = `${run.provider || "—"} / ${run.model || "—"} · ${run.prompt_tokens + run.completion_tokens} tokens · ${(run.duration_ms / 1000).toFixed(1)}s`;
+    const base = `${run.provider || "—"} / ${run.model || "—"} · ${run.prompt_tokens + run.completion_tokens} tokens · ${(run.duration_ms / 1000).toFixed(1)}s`;
+    meta.textContent = run.adopted_at
+      ? `${base} · 已采纳 ${String(run.adopted_at).slice(0, 16).replace("T", " ")}（${run.adopted_judgments || 0} 条判断）`
+      : base + " · 未采纳";
     err.textContent = run.error || "";
     err.classList.toggle("hidden", !run.error);
+    if (adoptBtn) {
+      adoptBtn.disabled = !!run.error || !(run.seats || []).length;
+      adoptBtn.textContent = run.adopted_at ? "重新采纳" : "采纳到原圆桌";
+    }
   } else {
     meta.textContent = "尚无合并版结果";
     err.textContent = "";
     err.classList.add("hidden");
+    if (adoptBtn) adoptBtn.disabled = true;
   }
 
   const merged = document.getElementById("qr-merged");
@@ -100,5 +113,31 @@ async function qrGenerate() {
   } finally {
     btn.disabled = false;
     btn.textContent = "一次调用生成";
+  }
+}
+
+async function qrAdopt() {
+  const btn = document.getElementById("qr-adopt");
+  if (btn.disabled) return;
+  const date = document.getElementById("qr-date").value;
+  const again = (qrData.run && qrData.run.adopted_at);
+  const msg = again
+    ? "将用当前合并版结果覆盖更新 " + date + " 的正式观点与复盘（幂等，论坛不重复刷屏）。确认？"
+    : "将把 " + date + " 的合并版结果写成正式观点、复盘判断与论坛存档（原圆桌页立即可见）。确认？";
+  if (!confirm(msg)) return;
+  btn.disabled = true;
+  btn.textContent = "采纳中…";
+  try {
+    const r = await API("POST", "/api/quickround/adopt", { date });
+    if (r.ok) {
+      showToast(`已采纳：${r.posts} 席观点 / ${r.judgments} 条判断 / ${r.reviewed} 条判定`);
+      await qrLoad();
+    } else {
+      showToast("采纳失败：未知错误");
+    }
+  } catch (e) {
+    showToast("采纳失败：" + e.message);
+  } finally {
+    btn.disabled = false;
   }
 }
