@@ -77,22 +77,43 @@ txt3 = rtreview.interpret_backtest(bt3)
 check("不足以判断方向能力" in txt3, "方向样本 <10 不下结论")
 check("样本不足，不计算相关性" in txt3, "标的 <5 不算相关性")
 
-print("== 按日存储唯一性 ==")
+print("== 盘前/盘后各一份，同段重复被挡 ==")
 engine = create_engine("sqlite:///:memory:")
 Base.metadata.create_all(engine)
 s = sessionmaker(bind=engine)()
-s.add(ConsensusRead(date="2026-12-01", horizon="t1", content="A"))
+s.add(ConsensusRead(date="2026-12-01", session="pre", horizon="both", content="A"))
 s.commit()
-s.add(ConsensusRead(date="2026-12-01", horizon="t1", content="B"))
+s.add(ConsensusRead(date="2026-12-01", session="pre", horizon="both", content="B"))
 try:
     s.commit()
-    check(False, "(date,horizon) 重复应被唯一约束挡住")
+    check(False, "同日同 session 重复应被唯一约束挡住")
 except IntegrityError:
     s.rollback()
-    check(True, "(date,horizon) 唯一约束生效")
-s.add(ConsensusRead(date="2026-12-01", horizon="t5", content="C"))
+    check(True, "(date,session) 唯一约束生效，盘前不能生成两次")
+s.add(ConsensusRead(date="2026-12-01", session="post", horizon="both", content="C"))
 s.commit()
-check(s.query(ConsensusRead).count() == 2, "同日不同 horizon 可共存（t1/t5 各一份）")
+check(s.query(ConsensusRead).count() == 2, "同日盘前/盘后可共存（每天恰好两份）")
+s.add(ConsensusRead(date="2026-12-02", session="pre", horizon="both", content="D"))
+s.commit()
+check(s.query(ConsensusRead).count() == 3, "不同日期同 session 可共存")
+
+print("== 每日解读含双窗口 ==")
+from sqlalchemy import Column, Integer, String, Float
+from db import RtReview, RoundtableSeat
+s.add(RoundtableSeat(id=1, name="测试席位", enabled=1))
+s.add(RtReview(date="2026-11-20", seat_id=1, code="600519", name="贵州茅台",
+               direction="up", confidence="高",
+               ret_t1=1.0, ret_t5=2.0, verdict_t1="hit", verdict_t5="hit"))
+s.commit()
+import rtreview as _rt
+daily, snap = _rt.interpret_daily(s, "pre")
+check("盘前" in daily, "标题带盘前标记")
+check("T+1 窗口" in daily and "T+5 窗口" in daily, "一份含 T+1 与 T+5 两段")
+check(daily.count("### 局限") == 1, "局限段只保留一次，不重复")
+check("t1" in snap and "t5" in snap, "快照同时存两个窗口的摘要")
+daily2, _ = _rt.interpret_daily(s, "post")
+check("盘后" in daily2, "盘后生成标记为盘后")
+check(daily2 != daily, "盘前盘后内容有区分")
 
 print(f"\n通过 {ok} / 失败 {fail}")
 raise SystemExit(1 if fail else 0)

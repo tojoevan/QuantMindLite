@@ -862,3 +862,25 @@ def interpret_backtest(bt: dict) -> str:
         "- 尚未结算的观点日不纳入；后续到期后重新生成即可看到更新后的结论。",
     ]
     return "\n".join(lines)
+
+
+def interpret_daily(db, session: str) -> tuple:
+    """生成一份「每日解读」：盘前/盘后各一份，正文同时含 T+1 与 T+5 两段结论。
+
+    返回 (markdown正文, snapshot_dict)。snapshot 里两个窗口的摘要都留着，便于追溯。
+    """
+    label = "盘前" if session == "pre" else "盘后"
+    parts, snap = [], {}
+    tags = (("t1", "T+1"), ("t5", "T+5"))
+    for i, (tag, hname) in enumerate(tags):
+        bt = consensus_backtest(db, days=0, horizon=tag)
+        snap[tag] = {"summary": bt.get("summary") or {}, "anchor": bt.get("anchor"),
+                     "n": bt.get("n"), "dates": bt.get("dates"), "latest": bt.get("latest")}
+        txt = interpret_backtest(bt)
+        body = txt.split("\n\n", 1)[1] if txt.startswith("## ") else txt
+        if i < len(tags) - 1:          # 局限段只在最后保留一次，避免重复
+            idx = body.find("\n\n### 局限")
+            if idx >= 0:
+                body = body[:idx]
+        parts.append(f"### {hname} 窗口\n\n{body}")
+    return ("## 共识回测解读 · " + label + "\n\n" + "\n\n---\n\n".join(parts), snap)

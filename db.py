@@ -587,18 +587,20 @@ class QuickRoundRun(Base):
 
 
 class ConsensusRead(Base):
-    """共识回测解读：按「生成日」快照存储，每日每窗口一份，可回看历史。
+    """共识回测解读：每日盘前 / 盘后各一份，快照存储、可回看历史。
 
     内容由程序基于当时的回测数据生成（零 LLM），不随数据变化自动改写——
-    这样回看的永远是当天看到的那份判断，而不是被后续数据覆盖的"事后诸葛亮"。
+    这样回看的永远是当时看到的那份判断，而不是被后续数据覆盖的"事后诸葛亮"。
+    唯一键 (date, session) 从数据库层保证每时段只能生成一次。
     """
     __tablename__ = "consensus_reads"
-    __table_args__ = (UniqueConstraint("date", "horizon", name="uq_consensus_read_date_horizon"),)
+    __table_args__ = (UniqueConstraint("date", "session", name="uq_consensus_read_date_session"),)
     id = Column(Integer, primary_key=True)
     date = Column(String(10), nullable=False)            # 生成日（北京时间 YYYY-MM-DD）
-    horizon = Column(String(4), nullable=False, default="t1")
+    session = Column(String(8), nullable=False, default="post")   # pre=盘前 / post=盘后
+    horizon = Column(String(4), default="both")          # 历史字段；新解读固定 both（正文含 t1+t5）
     content = Column(Text, default="")                   # Markdown 解读正文
-    snapshot_json = Column(Text, default="")             # 生成时的回测 summary，供追溯
+    snapshot_json = Column(Text, default="")             # 生成时的回测摘要，供追溯
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -680,6 +682,34 @@ for _cname, _ddl in _for_add_qr.items():
         with engine.connect() as _conn:
             _conn.execute(text(_ddl))
             _conn.commit()
+
+# consensus_reads 加 session 维度：SQLite 无法 ALTER 唯一约束，需重建表。
+# 旧表 (date, horizon) 唯一 → 新表 (date, session) 唯一；旧行统一归为「盘后」，
+# 内容保留（虽只含单窗口，但作为历史快照不改写）。只在缺 session 列时执行一次。
+try:
+    _cr_cols = [c["name"] for c in _insp.get_columns("consensus_reads")]
+    if "session" not in _cr_cols:
+        with engine.begin() as _conn:
+            _conn.execute(text("ALTER TABLE consensus_reads ADD COLUMN session VARCHAR(8) DEFAULT 'post'"))
+            _conn.execute(text("UPDATE consensus_reads SET session='post' WHERE session IS NULL OR session=''"))
+            _conn.execute(text("""CREATE TABLE consensus_reads_new (
+                id INTEGER PRIMARY KEY,
+                date VARCHAR(10) NOT NULL,
+                session VARCHAR(8) NOT NULL DEFAULT 'post',
+                horizon VARCHAR(4) DEFAULT 'both',
+                content TEXT DEFAULT '',
+                snapshot_json TEXT DEFAULT '',
+                created_at TIMESTAMP,
+                updated_at TIMESTAMP,
+                UNIQUE (date, session))"""))
+            _conn.execute(text("""INSERT INTO consensus_reads_new
+                (id, date, session, horizon, content, snapshot_json, created_at, updated_at)
+                SELECT id, date, session, horizon, content, snapshot_json, created_at, updated_at
+                FROM consensus_reads"""))
+            _conn.execute(text("DROP TABLE consensus_reads"))
+            _conn.execute(text("ALTER TABLE consensus_reads_new RENAME TO consensus_reads"))
+except Exception as _e:
+    print("consensus_reads session migration skipped:", _e)
 
 # forum_posts 补列（编辑功能：updated_at / edited）——旧行两列均为 NULL/0，
 # _forum_post_out 以 `edited or 0` 兜底，不会因旧行缺列而报错。

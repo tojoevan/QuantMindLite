@@ -2794,56 +2794,56 @@ def quickround_backtest(days: Optional[int] = None, horizon: str = "t1",
 
 
 def _read_out(row):
-    return {"date": row.date, "horizon": row.horizon, "content": row.content,
+    return {"date": row.date, "session": row.session, "content": row.content,
             "created_at": row.created_at.isoformat() if row.created_at else None,
             "updated_at": row.updated_at.isoformat() if row.updated_at else None}
 
 
 @app.get("/api/quickround/reads")
-def quickround_reads(horizon: str = "t1", date: Optional[str] = None,
+def quickround_reads(date: Optional[str] = None, session: Optional[str] = None,
                      u: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """回测解读档案：按「生成日」存的快照，可下拉切换回看。
+    """回测解读档案：每日盘前/盘后各一份快照，可下拉回看历史。
 
-    不传 date = 返回历史日期列表 + 最新一份；传 date = 返回那天那份原文。
+    不带参数 = 返回全部档案索引（含 date+session）；带 date = 返回那天两份；
+    再带 session = 只返回那一份正文。
     """
-    tag = horizon if horizon in ("t1", "t5") else "t1"
-    q = db.query(ConsensusRead).filter(ConsensusRead.horizon == tag)
+    q = db.query(ConsensusRead)
+    if session in ("pre", "post"):
+        q = q.filter(ConsensusRead.session == session)
     if date:
-        row = q.filter(ConsensusRead.date == date).first()
-        if not row:
+        rows = q.filter(ConsensusRead.date == date).all()
+        if not rows:
             raise HTTPException(404, "该日暂无解读")
-        return _read_out(row)
-    rows = q.order_by(ConsensusRead.date.desc()).all()
-    return {"dates": [r.date for r in rows],
-            "latest": _read_out(rows[0]) if rows else None}
+        if session in ("pre", "post"):
+            return _read_out(rows[0])
+        return {"date": date, "items": [_read_out(r) for r in rows]}
+    # 字典序 post < pre，但时间顺序是盘前→盘后，故 session 用降序
+    rows = q.order_by(ConsensusRead.date.desc(), ConsensusRead.session.desc()).all()
+    return {"items": [_read_out(r) for r in rows],
+            "dates": sorted({r.date for r in rows}, reverse=True)}
 
 
 @app.post("/api/quickround/reads/generate")
 def quickround_read_generate(body: Optional[dict] = None,
                              u: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """生成当日解读快照（管理员）：基于当前回测数据纯程序生成，零 LLM。
+    """生成当日某时段解读（管理员）：纯程序生成，零 LLM，含 T+1/T+5 双窗口结论。
 
-    按 (生成日, horizon) 幂等覆盖——同一天重新生成会刷新为最新数据的结论。
+    硬约束：同一天同一时段只能生成一次——已存在直接 409，不覆盖。
     """
     if not u.is_admin:
         raise HTTPException(403, "forbidden")
-    tag = ((body or {}).get("horizon") or "t1")
-    tag = tag if tag in ("t1", "t5") else "t1"
-    bt = rtreview.consensus_backtest(db, days=0, horizon=tag)
-    content = rtreview.interpret_backtest(bt)
-    snap = json.dumps({"summary": bt.get("summary") or {}, "anchor": bt.get("anchor"),
-                       "n": bt.get("n"), "dates": bt.get("dates"),
-                       "latest": bt.get("latest")}, ensure_ascii=False)
+    sess = (body or {}).get("session")
+    if sess not in ("pre", "post"):
+        raise HTTPException(400, "session 必须是 pre（盘前）或 post（盘后）")
     today = _cn_today()
-    row = (db.query(ConsensusRead)
-           .filter(ConsensusRead.date == today, ConsensusRead.horizon == tag).first())
-    if row:
-        row.content = content
-        row.snapshot_json = snap
-        row.updated_at = datetime.utcnow()
-    else:
-        row = ConsensusRead(date=today, horizon=tag, content=content, snapshot_json=snap)
-        db.add(row)
+    existed = (db.query(ConsensusRead)
+               .filter(ConsensusRead.date == today, ConsensusRead.session == sess).first())
+    if existed:
+        raise HTTPException(409, "今日该时段解读已生成，每时段仅允许一次")
+    content, snap = rtreview.interpret_daily(db, sess)
+    row = ConsensusRead(date=today, session=sess, horizon="both", content=content,
+                        snapshot_json=json.dumps(snap, ensure_ascii=False))
+    db.add(row)
     db.commit()
     db.refresh(row)
     return {"ok": True, "read": _read_out(row)}

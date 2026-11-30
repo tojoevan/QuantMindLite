@@ -34,9 +34,10 @@ async function renderQuickRound() {
         <div id="qr-bt-body"><span class="muted">加载中…</span></div>
       </div>
       <div class="panel" id="qr-read-panel">
-        <h3>数据解读 <span class="muted">程序生成 · 按日存档，可回看历史结论</span>
-          <select id="qr-read-date" class="rt-date-sel" title="选择解读日期"></select>
-          <button class="btn-mini" id="qr-read-gen" type="button">生成今日解读</button>
+        <h3>数据解读 <span class="muted">盘前 / 盘后各一份 · 每份含 T+1 与 T+5 双窗口</span>
+          <select id="qr-read-key" class="rt-date-sel" title="选择日期与时段"></select>
+          <button class="btn-mini" id="qr-read-pre" type="button">生成盘前</button>
+          <button class="btn-mini" id="qr-read-post" type="button">生成盘后</button>
         </h3>
         <div id="qr-read-body"><span class="muted">加载中…</span></div>
       </div>
@@ -48,10 +49,14 @@ async function renderQuickRound() {
   const adopt = document.getElementById("qr-adopt");
   adopt.classList.toggle("hidden", !(me && me.is_admin));
   adopt.onclick = qrAdopt;
-  document.getElementById("qr-bt-horizon").onchange = () => { qrLoadBacktest(); qrLoadReads(); };
-  const gen = document.getElementById("qr-read-gen");
-  gen.classList.toggle("hidden", !(me && me.is_admin));
-  gen.onclick = qrGenerateRead;
+  document.getElementById("qr-bt-horizon").onchange = () => qrLoadBacktest();
+  const isAdmin = !!(me && me.is_admin);
+  const pre = document.getElementById("qr-read-pre");
+  const post = document.getElementById("qr-read-post");
+  pre.classList.toggle("hidden", !isAdmin);
+  post.classList.toggle("hidden", !isAdmin);
+  pre.onclick = () => qrGenerateRead("pre");
+  post.onclick = () => qrGenerateRead("post");
   await qrLoad();
   await qrLoadBacktest();
   await qrLoadReads();
@@ -217,23 +222,34 @@ function qrPaintBacktest(r) {
     </table></div>`;
 }
 
-// ===== 解读档案：程序生成、按日存储、下拉回看 =====
-async function qrLoadReads(preferDate) {
+// ===== 解读档案：程序生成、每日盘前/盘后各一份、下拉回看 =====
+const QR_SESSION_LABEL = { pre: "盘前", post: "盘后" };
+
+async function qrLoadReads(preferKey) {
   const body = document.getElementById("qr-read-body");
-  const sel = document.getElementById("qr-read-date");
+  const sel = document.getElementById("qr-read-key");
   if (!body || !sel) return;
-  const horizon = document.getElementById("qr-bt-horizon").value;
   try {
-    const list = await API("GET", "/api/quickround/reads?horizon=" + encodeURIComponent(horizon));
-    const dates = list.dates || [];
-    const keep = preferDate || sel.value;
-    sel.innerHTML = dates.length
-      ? dates.map(d => `<option value="${escapeHtml(d)}">${escapeHtml(d)}</option>`).join("")
+    const list = await API("GET", "/api/quickround/reads");
+    const items = list.items || [];
+    const keys = items.map(x => x.date + "|" + x.session);
+    const keep = preferKey || sel.value;
+    sel.innerHTML = items.length
+      ? items.map(x => `<option value="${escapeHtml(x.date + "|" + x.session)}">${escapeHtml(x.date)} · ${escapeHtml(QR_SESSION_LABEL[x.session] || x.session)}</option>`).join("")
       : '<option value="">暂无存档</option>';
-    if (keep && dates.includes(keep)) sel.value = keep;
+    if (keep && keys.includes(keep)) sel.value = keep;
     sel.onchange = () => qrLoadReadOne();
-    if (!dates.length) {
-      body.innerHTML = '<div class="muted">尚无解读存档。管理员点「生成今日解读」创建第一份。</div>';
+    // 今日已生成的时段禁用按钮——每时段仅一次，由后端 409 + 唯一键共同保证
+    const today = qrToday();
+    for (const sess of ["pre", "post"]) {
+      const btn = document.getElementById("qr-read-" + sess);
+      if (!btn) continue;
+      const done = items.some(x => x.date === today && x.session === sess);
+      btn.disabled = done;
+      btn.textContent = done ? QR_SESSION_LABEL[sess] + "已生成" : "生成" + QR_SESSION_LABEL[sess];
+    }
+    if (!items.length) {
+      body.innerHTML = '<div class="muted">尚无解读存档。管理员点「生成盘前」或「生成盘后」创建第一份。</div>';
       return;
     }
     await qrLoadReadOne();
@@ -244,36 +260,35 @@ async function qrLoadReads(preferDate) {
 
 async function qrLoadReadOne() {
   const body = document.getElementById("qr-read-body");
-  const sel = document.getElementById("qr-read-date");
-  const d = sel && sel.value;
-  if (!body || !d) return;
-  const horizon = document.getElementById("qr-bt-horizon").value;
+  const sel = document.getElementById("qr-read-key");
+  const key = sel && sel.value;
+  if (!body || !key || key.indexOf("|") < 0) return;
+  const date = key.split("|")[0], session = key.split("|")[1];
   try {
-    const r = await API("GET", "/api/quickround/reads?horizon=" + encodeURIComponent(horizon)
-      + "&date=" + encodeURIComponent(d));
+    const r = await API("GET", "/api/quickround/reads?date=" + encodeURIComponent(date)
+      + "&session=" + encodeURIComponent(session));
     mdFill(body, r.content || "");
     const stamp = r.updated_at || r.created_at || "";
     body.insertAdjacentHTML("beforeend",
-      `<p class="muted">存档于 ${escapeHtml(cnTime(stamp, true) || d)} · ${escapeHtml(d)} 生成 · ${escapeHtml(r.horizon || horizon)}</p>`);
+      `<p class="muted">存档于 ${escapeHtml(cnTime(stamp, true) || date)} · ${escapeHtml(QR_SESSION_LABEL[session] || session)}生成</p>`);
   } catch (e) {
     body.innerHTML = `<span class="muted">解读加载失败：${escapeHtml(e.message)}</span>`;
   }
 }
 
-async function qrGenerateRead() {
-  const btn = document.getElementById("qr-read-gen");
-  const horizon = document.getElementById("qr-bt-horizon").value;
+async function qrGenerateRead(session) {
+  const btn = document.getElementById("qr-read-" + session);
+  const label = QR_SESSION_LABEL[session] || session;
   if (!btn) return;
   btn.disabled = true;
   btn.textContent = "生成中…";
   try {
-    await API("POST", "/api/quickround/reads/generate", { horizon });
-    showToast("今日解读已生成");
-    await qrLoadReads(qrToday());
+    await API("POST", "/api/quickround/reads/generate", { session });
+    showToast("今日" + label + "解读已生成");
   } catch (e) {
     showToast("生成失败：" + e.message);
   } finally {
-    btn.disabled = false;
-    btn.textContent = "生成今日解读";
+    // 按钮状态统一按实际存档刷新：成功→禁用，失败→恢复可点
+    await qrLoadReads(qrToday() + "|" + session);
   }
 }
