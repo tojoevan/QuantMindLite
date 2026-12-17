@@ -19,7 +19,7 @@ from typing import Optional
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, Depends, HTTPException, Request
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
@@ -30,6 +30,7 @@ logger = logging.getLogger("quant-web")
 from db import (
     engine, SessionLocal, Project, MarketPrice, Prediction, Feedback,
     User, Session as SessionModel, PasswordResetRequest,
+    OidcIdentity, OidcAuthState, OidcLoginCode,
     RoundtableSeat, RoundtablePost, RoundtableStyle, ForumThread, ForumPost, Setting,
     NewsFeed, NewsItem, NewsInjectLog, NewsDigest, SettleReport, LLMCallLog,
     RtAnalysis, RtReview, QuickRoundRun, ConsensusRead, TradeLog,
@@ -56,6 +57,7 @@ from datasource import (
     normalize_market, MARKET_LABELS, MARKET_HINTS, kline_bars,
 )
 from llm import chat_complete
+import oidc
 import newsfetch
 import newsai
 import rtreview
@@ -136,6 +138,10 @@ def _issue_token(u: User, db: Session):
 class AuthReq(BaseModel):
     email: str
     password: str
+
+
+class OidcExchangeReq(BaseModel):
+    code: str
 
 
 class ForgotReq(BaseModel):
@@ -443,6 +449,166 @@ def me(u: User = Depends(get_current_user)):
     return MeOut(id=u.id, email=u.email, is_admin=bool(u.is_admin))
 
 
+@app.get("/api/auth/oidc/status")
+def oidc_status():
+    """登录页用它决定是否显示「使用 Study3D ID 登录」入口。"""
+    return {"enabled": oidc.get_config().enabled, "provider": "Study3D ID"}
+
+
+def _oidc_error_redirect(reason: str) -> RedirectResponse:
+    resp = RedirectResponse(f"/#sso_error={reason}", status_code=302)
+    resp.delete_cookie("qw_oidc_state", path="/api/auth/oidc")
+    return resp
+
+
+@app.get("/api/auth/oidc/login")
+def oidc_login(db: Session = Depends(get_db)):
+    """生成 state/nonce/PKCE，跳转到 Study3D ID 授权端点。"""
+    cfg = oidc.get_config()
+    if not cfg.enabled:
+        return _oidc_error_redirect("oidc_not_configured")
+    state, nonce, verifier, challenge = oidc.new_login_material()
+    now = datetime.utcnow()
+    # 顺手清理一天前的过期记录，避免表无限增长
+    db.query(OidcAuthState).filter(OidcAuthState.expires_at < now - timedelta(days=1)).delete(
+        synchronize_session=False
+    )
+    db.query(OidcLoginCode).filter(OidcLoginCode.expires_at < now - timedelta(days=1)).delete(
+        synchronize_session=False
+    )
+    db.add(OidcAuthState(
+        state_hash=oidc.hash_state(state),
+        nonce=nonce,
+        code_verifier=verifier,
+        redirect_uri=cfg.redirect_uri,
+        expires_at=now + timedelta(minutes=10),
+    ))
+    db.commit()
+    resp = RedirectResponse(oidc.build_authorize_url(state, nonce, challenge, cfg), status_code=302)
+    resp.set_cookie(
+        "qw_oidc_state", state, max_age=600, httponly=True,
+        secure=cfg.cookie_secure, samesite="lax", path="/api/auth/oidc",
+    )
+    return resp
+
+
+@app.get("/api/auth/oidc/callback")
+def oidc_callback(
+    request: Request,
+    code: Optional[str] = None,
+    state: Optional[str] = None,
+    error: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    """Study3D ID 授权回调：校验 state、换码、验 ID Token、映射本地用户、发一次性交接码。"""
+    cfg = oidc.get_config()
+    if not cfg.enabled:
+        return _oidc_error_redirect("oidc_not_configured")
+    if error:
+        logger.info("OIDC callback returned error: %s", str(error)[:80])
+        return _oidc_error_redirect("oidc_denied" if error == "access_denied" else "oidc_failed")
+    cookie_state = request.cookies.get("qw_oidc_state") or ""
+    if not state or not cookie_state or not hmac.compare_digest(cookie_state, state):
+        return _oidc_error_redirect("oidc_state_invalid")
+    now = datetime.utcnow()
+    row = db.query(OidcAuthState).filter(OidcAuthState.state_hash == oidc.hash_state(state)).first()
+    if not row or row.used_at is not None or row.expires_at < now or row.redirect_uri != cfg.redirect_uri:
+        return _oidc_error_redirect("oidc_state_invalid")
+    consumed = (
+        db.query(OidcAuthState)
+        .filter(OidcAuthState.id == row.id, OidcAuthState.used_at.is_(None))
+        .update({OidcAuthState.used_at: now}, synchronize_session=False)
+    )
+    db.commit()
+    if consumed != 1 or not code:
+        return _oidc_error_redirect("oidc_state_invalid" if consumed != 1 else "oidc_token_failed")
+
+    try:
+        token_payload = oidc.exchange_code(code, row.code_verifier, cfg)
+        claims = oidc.verify_id_token(str(token_payload["id_token"]), row.nonce, cfg)
+    except oidc.OidcError as exc:
+        logger.warning("OIDC login failed: code=%s detail=%s", exc.code, exc.message)
+        return _oidc_error_redirect(exc.code)
+
+    subject = str(claims.get("sub") or "").strip()
+    raw_email = claims.get("email")
+    email = str(raw_email).strip().lower() if isinstance(raw_email, str) else ""
+    if not subject:
+        return _oidc_error_redirect("oidc_id_token_invalid")
+    if not email or claims.get("email_verified") is not True:
+        return _oidc_error_redirect("oidc_email_unverified")
+    if not EMAIL_RE.match(email):
+        return _oidc_error_redirect("oidc_email_invalid")
+    roles = claims.get("roles") if isinstance(claims.get("roles"), list) else []
+    sso_admin = "admin" in roles
+
+    identity = db.query(OidcIdentity).filter(
+        OidcIdentity.provider == "study3d", OidcIdentity.subject == subject
+    ).first()
+    if identity is not None:
+        user = db.get(User, identity.user_id)
+        if not user:
+            return _oidc_error_redirect("oidc_account_missing")
+        if user.disabled:
+            return _oidc_error_redirect("oidc_account_disabled")
+    else:
+        existing = db.query(User).filter(func.lower(User.email) == email).first()
+        if existing is not None:
+            # 保守策略：已有本地账号默认不按邮箱自动认领，必须本人先用本地方式登录；
+            # 迁移期可由运维显式设置 OIDC_AUTO_LINK_EMAIL=1 放宽。
+            if not cfg.auto_link_email:
+                return _oidc_error_redirect("oidc_email_conflict")
+            if existing.disabled:
+                return _oidc_error_redirect("oidc_account_disabled")
+            user = existing
+        else:
+            # SSO 新用户：Study3D ID 的 roles 含 admin 才授管理员；本地密码留空占位。
+            user = User(email=email, password_hash="!oidc", is_admin=1 if sso_admin else 0, disabled=0)
+            db.add(user)
+            db.flush()
+        identity = OidcIdentity(provider="study3d", subject=subject, user_id=user.id, email=email)
+        db.add(identity)
+
+    identity.email = email
+    identity.last_login_at = now
+    login_code = oidc.new_login_code()
+    db.add(OidcLoginCode(
+        code_hash=oidc.hash_login_code(login_code),
+        user_id=user.id,
+        expires_at=now + timedelta(minutes=2),
+    ))
+    db.commit()
+    resp = RedirectResponse(f"/#sso_code={login_code}", status_code=302)
+    resp.delete_cookie("qw_oidc_state", path="/api/auth/oidc")
+    return resp
+
+
+@app.post("/api/auth/oidc/exchange")
+def oidc_exchange(body: OidcExchangeReq, db: Session = Depends(get_db)):
+    """前端用一次性交接码换取 quant 原有的 Bearer 登录 token。"""
+    code = (body.code or "").strip()
+    if not code:
+        raise HTTPException(400, "登录码无效，请重新登录")
+    now = datetime.utcnow()
+    row = db.query(OidcLoginCode).filter(OidcLoginCode.code_hash == oidc.hash_login_code(code)).first()
+    if not row or row.used_at is not None or row.expires_at < now:
+        raise HTTPException(400, "登录已过期，请重新登录")
+    user = db.get(User, row.user_id)
+    if not user or user.disabled:
+        raise HTTPException(401, "账号不可用")
+    updated = (
+        db.query(OidcLoginCode)
+        .filter(OidcLoginCode.id == row.id, OidcLoginCode.used_at.is_(None))
+        .update({OidcLoginCode.used_at: now}, synchronize_session=False)
+    )
+    if updated != 1:
+        db.rollback()
+        raise HTTPException(400, "登录码已使用，请重新登录")
+    result = _issue_token(user, db)
+    result["id"] = user.id
+    return result
+
+
 @app.post("/api/auth/forgot-password")
 def forgot_password(body: ForgotReq, db: Session = Depends(get_db)):
     """用户提交重置申请；不暴露邮箱是否存在，管理员在后台处理。"""
@@ -546,6 +712,8 @@ def admin_delete_user(uid: int, u: User = Depends(get_current_user), db: Session
     # 清理会话与密码重置申请
     db.query(SessionModel).filter(SessionModel.user_id == uid).delete()
     db.query(PasswordResetRequest).filter(PasswordResetRequest.user_id == uid).delete()
+    db.query(OidcIdentity).filter(OidcIdentity.user_id == uid).delete()
+    db.query(OidcLoginCode).filter(OidcLoginCode.user_id == uid).delete()
     # 清理名下项目及其子表（无级联约束，需手动删）
     proj_ids = [p.id for p in db.query(Project).filter(Project.owner_id == uid).all()]
     for pid in proj_ids:

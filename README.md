@@ -191,6 +191,21 @@ uvicorn app:app --host 0.0.0.0 --port 8090 --reload
 | GET | `/api/auth/admin/users` | 管理员：用户列表 |
 | GET | `/api/auth/admin/reset-requests` | 管理员：重置申请列表 |
 | POST | `/api/auth/admin/reset-password` | 管理员：重置为随机密码 |
+| GET | `/api/auth/oidc/status` | 统一登录是否启用（登录页决定是否显示入口） |
+| GET | `/api/auth/oidc/login` | Study3D ID 登录起始：生成 state / nonce / PKCE 后跳转授权 |
+| GET | `/api/auth/oidc/callback` | 统一认证回调：换码、验 ID Token、关联本地用户、发一次性交接码 |
+| POST | `/api/auth/oidc/exchange` | 前端用一次性交接码换取原有 Bearer token |
+
+**Study3D ID 统一登录（OIDC）**
+
+- 运行配置放在服务器环境文件 `/etc/quant-web.env`（由 systemd drop-in `quant-web.service.d/oidc.conf` 加载）：
+  `OIDC_ISSUER`、`OIDC_CLIENT_ID`、`OIDC_CLIENT_SECRET`、`OIDC_REDIRECT_URI`、`OIDC_SCOPE`、`OIDC_AUTO_LINK_EMAIL`、`OIDC_COOKIE_SECURE`；
+- 未设置 `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET` 时自动禁用 OIDC，本地登录与注册界面保持原样；
+- 启用后登录页显示「使用 Study3D ID 登录」，本地注册标签隐藏，但本地登录表单保留作老用户/管理员应急入口；
+- 新用户由 Study3D ID 自动创建；`roles` 含 `admin` 才授予 quant 管理员（`is_admin=1`）；
+- 默认**不**按邮箱自动认领已有本地账号（避免预注册冒领）；如需迁移已有账号，可临时设置 `OIDC_AUTO_LINK_EMAIL=1`，或由管理员手工建立 `oidc_identities` 映射；
+- 登录成功仍由 quant-web 签发自己的 7 天 Bearer 会话，前端登录态/API 鉴权不变；
+- 当前阶段退出只清 quant 本地会话，不触发 Study3D ID 的 RP 注销（第二阶段再做统一单点注销）。
 
 **项目与数据**
 

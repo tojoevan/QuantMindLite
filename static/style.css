@@ -519,6 +519,19 @@ html[data-theme="light"] .ops-hm-fail { background: #da3633; }
 }
 .auth-card h1 { font-size: 22px; margin: 0 0 4px; }
 .auth-card .muted { font-size: 13px; margin: 0 0 16px; }
+.auth-oidc {
+  width: 100%; padding: 11px; border: 1px solid var(--accent); border-radius: 8px;
+  background: var(--accent); color: #fff; font-size: 14px; font-weight: 600; cursor: pointer;
+  transition: background .15s, border-color .15s;
+}
+.auth-oidc:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+.auth-divider {
+  display: flex; align-items: center; gap: 10px; margin: 14px 0;
+  color: var(--muted); font-size: 12px; white-space: nowrap;
+}
+.auth-divider::before, .auth-divider::after {
+  content: ""; flex: 1; height: 1px; background: var(--border);
+}
 .auth-tabs { display: flex; gap: 8px; margin-bottom: 16px; }
 .auth-tab {
   flex: 1; padding: 8px; cursor: pointer; font-size: 14px; color: var(--muted);

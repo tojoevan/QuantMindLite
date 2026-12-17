@@ -43,6 +43,7 @@ REQUIRED=(
   test_consensus_read.py        # 回测解读程序生成 + 按日存储唯一性
   test_daily_read_guard.py      # 每日解读约束：非交易日/幂等/无观点/底盘不足/盘前盘后去重
   test_trade_log.py             # 调仓记录：净分/收益自动带 + 落库
+  test_oidc_login.py            # Study3D ID 登录桥接：PKCE/state/nonce/换码/交接/关联策略
 )
 # 可选项：依赖生产库副本 /tmp/prod-quantweb.db，缺失时测试自己 exit 2
 OPTIONAL=(

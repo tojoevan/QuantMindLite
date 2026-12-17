@@ -1,6 +1,7 @@
 // 03-auth —— 登录门禁 / 多用户 / 游客模式 / 抽屉菜单 / 启动
 // ===== 登录门禁 / 多用户 =====
-function boot() {
+async function boot() {
+  if (await handleOidcHash()) return;   // 统一认证回调带回的一次性码/错误
   if (!token) { enterGuest(); return; }   // 未登录默认进入游客模式，不弹登录窗
   API("GET", "/api/auth/me").then(u => {
     me = u; localStorage.setItem("qw_user", JSON.stringify(u));
@@ -259,6 +260,75 @@ document.getElementById("form-forgot").onsubmit = async (e) => {
   } catch (err) { msg.style.color = "#f85149"; msg.textContent = "提交失败：" + err.message; }
 };
 
+// ===== Study3D ID 统一认证（OIDC）=====
+const OIDC_ERROR_MESSAGES = {
+  oidc_not_configured: "Study3D ID 登录尚未配置，请使用本地账号登录。",
+  oidc_denied: "你已取消 Study3D ID 授权。",
+  oidc_state_invalid: "登录请求已过期或校验失败，请重新点击「使用 Study3D ID 登录」。",
+  oidc_unavailable: "暂时无法连接 Study3D ID，请稍后重试。",
+  oidc_token_failed: "Study3D ID 登录校验失败，请重试。",
+  oidc_id_token_invalid: "Study3D ID 返回的身份凭证无效，请重试。",
+  oidc_email_unverified: "该 Study3D ID 账号没有已验证邮箱，无法登录慢量化。",
+  oidc_email_invalid: "该 Study3D ID 账号的邮箱格式无效。",
+  oidc_email_conflict: "该邮箱已存在慢量化本地账号。请先用本地密码登录；如需绑定 Study3D ID，请联系管理员。",
+  oidc_account_disabled: "账号已被停用，请联系管理员。",
+  oidc_account_missing: "账号关联异常，请联系管理员处理。",
+  oidc_failed: "Study3D ID 登录失败，请重试。"
+};
+
+function oidcAuthMessage(text) {
+  showAuth("login");
+  const msg = document.getElementById("auth-msg");
+  if (msg) { msg.style.color = "#f85149"; msg.textContent = text; }
+}
+
+async function handleOidcHash() {
+  const h = window.location.hash || "";
+  if (h.startsWith("#sso_code=")) {
+    let code = "";
+    try { code = decodeURIComponent(h.slice("#sso_code=".length)); } catch (e) { code = ""; }
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    if (!code) { oidcAuthMessage(OIDC_ERROR_MESSAGES.oidc_failed); return true; }
+    try {
+      const r = await API("POST", "/api/auth/oidc/exchange", { code });
+      onAuthSuccess(r);
+    } catch (err) {
+      oidcAuthMessage("Study3D ID 登录失败：" + (err.message || "请重试"));
+    }
+    return true;
+  }
+  if (h.startsWith("#sso_error=")) {
+    let reason = "";
+    try { reason = decodeURIComponent(h.slice("#sso_error=".length)); } catch (e) { reason = ""; }
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    oidcAuthMessage(OIDC_ERROR_MESSAGES[reason] || OIDC_ERROR_MESSAGES.oidc_failed);
+    return true;
+  }
+  return false;
+}
+
+async function initOidcUi() {
+  try {
+    const r = await fetch("/api/auth/oidc/status");
+    if (!r.ok) return;
+    const data = await r.json();
+    if (!data || !data.enabled) return;
+    const block = document.getElementById("auth-oidc-block");
+    if (block) block.classList.remove("hidden");
+    const tabs = document.querySelector("#auth-screen .auth-tabs");
+    if (tabs) tabs.classList.add("hidden");
+    const regTab = document.getElementById("tab-register");
+    if (regTab) regTab.classList.add("hidden");
+    const regForm = document.getElementById("form-register");
+    if (regForm) regForm.classList.add("hidden");
+    const subtitle = document.querySelector("#auth-screen .auth-card > p.muted");
+    if (subtitle) subtitle.textContent = "使用 Study3D ID 或本地账号登录";
+    const btn = document.getElementById("btn-oidc");
+    if (btn) btn.onclick = () => { window.location.href = "/api/auth/oidc/login"; };
+  } catch (e) { /* 认证状态接口不可用则保持本地登录 */ }
+}
+
+initOidcUi();
 boot();
 
 // ===== 移动端导航抽屉（P6：原「侧栏抽屉」改为纯导航抽屉）=====

@@ -144,6 +144,46 @@ class PasswordResetRequest(Base):
     handled_at = Column(DateTime, nullable=True)
 
 
+class OidcIdentity(Base):
+    """Study3D ID 身份与 quant 本地用户的绑定（按 provider + subject）。"""
+    __tablename__ = "oidc_identities"
+    __table_args__ = (
+        UniqueConstraint("provider", "subject", name="uq_oidc_identity_provider_subject"),
+        UniqueConstraint("user_id", "provider", name="uq_oidc_identity_user_provider"),
+    )
+    id = Column(Integer, primary_key=True)
+    provider = Column(String(20), nullable=False, default="study3d")
+    subject = Column(String(191), nullable=False)        # Study3D ID 的稳定 sub
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    email = Column(String(255), default="")
+    created_at = Column(DateTime, default=datetime.utcnow)
+    last_login_at = Column(DateTime, nullable=True)
+
+
+class OidcAuthState(Base):
+    """一次 OIDC 授权请求的 state / nonce / PKCE verifier（短时有效、一次性）。"""
+    __tablename__ = "oidc_auth_states"
+    id = Column(Integer, primary_key=True)
+    state_hash = Column(String(64), unique=True, nullable=False)
+    nonce = Column(String(255), nullable=False)
+    code_verifier = Column(String(255), nullable=False)
+    redirect_uri = Column(String(512), nullable=False)
+    expires_at = Column(DateTime, nullable=False)
+    used_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class OidcLoginCode(Base):
+    """回调成功后的短时一次性交接码：前端用它在 /exchange 换取 quant 本地 token。"""
+    __tablename__ = "oidc_login_codes"
+    id = Column(Integer, primary_key=True)
+    code_hash = Column(String(64), unique=True, nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    expires_at = Column(DateTime, nullable=False)
+    used_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
 class RoundtableStyle(Base):
     """圆桌讨论 · 风格模板（人格 / 风格提示词的可复用模板）。
 
