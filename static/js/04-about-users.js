@@ -199,6 +199,71 @@ async function renderOpsStatus() {
       <p class="ops-muted ops-hint">判定口径：超期未到 2 倍为「超期」，超过 2 倍或从未产出为「异常」。阈值已为周末/节假日留宽限。标「执行」的项按任务心跳判定——任务跑过、只是上游没新数据时仍算正常，此时「最近产出」会停在旧日期。</p>
     </div>`;
 }
+
+// ===== 定时任务运行热力图（GitHub 贡献格子风） =====
+// 数据：GET /api/ops/heatmap（heartbeat 运行历史，beat 时自动追加）。
+// 渲染在「圆桌 · 合并版实验」页顶部（2026-12-02 从关于页状态卡移过去），
+// 本文件只保留渲染函数与标签映射，供 11-quickround.js 的 qrLoadHeatmap() 调用。
+// 行 = 任务，列 = 近 30 天（北京日期）；颜色取当日**最差**状态：绿=正常 / 黄=跳过 /
+// 红=失败 / 灰=无记录（含未部署心跳前的日子）。移动端横向滚动。
+const OPS_TASK_LABEL = {
+  quickround_cron: "盘前共识",
+  daily_read_pre: "盘前解读",
+  daily_read_post: "盘后解读",
+  rt_review: "圆桌复盘",
+  news_fetch: "资讯抓取",
+};
+const OPS_HM_STATE = { ok: "正常", skip: "跳过", fail: "失败" };
+
+function renderOpsHeatmap(hm) {
+  if (!hm || !(hm.tasks || []).length) return "";
+  const days = hm.days || 30;
+  // 北京日期序列：今天往回数 days 天（后端 history 也是北京时间）
+  const today = new Date(Date.now() + 8 * 3600 * 1000);
+  const dates = [];
+  for (let i = days - 1; i >= 0; i--) {
+    dates.push(new Date(today.getTime() - i * 86400000).toISOString().slice(0, 10));
+  }
+  const tasks = hm.tasks.slice().sort((a, b) =>
+    (OPS_TASK_LABEL[a] || a).localeCompare(OPS_TASK_LABEL[b] || b, "zh"));
+  // 月份标尺（GitHub 风）：按月分段，段宽 = 天数 × (格宽 + 间距)，与下方格列对齐；
+  // 宽度用 CSS 变量计算，桌面/移动端断点自动对齐。
+  const segs = [];
+  dates.forEach(d => {
+    const m = d.slice(0, 7);
+    if (!segs.length || segs[segs.length - 1].m !== m) segs.push({ m, n: 0 });
+    segs[segs.length - 1].n++;
+  });
+  const monthsRow = segs.map(s =>
+    `<span class="ops-hm-month" style="width:calc(${s.n} * (var(--hm-cell) + var(--hm-gap)))">${Number(s.m.slice(5))}月</span>`).join("");
+  const rows = tasks.map(t => {
+    const grid = (hm.grid || {})[t] || {};
+    const cells = dates.map(d => {
+      const cell = grid[d];
+      const st = cell ? cell.status : "";
+      const tip = `${d} · ${OPS_TASK_LABEL[t] || t}\n${cell
+        ? (OPS_HM_STATE[st] || st) + (cell.runs > 1 ? ` · 执行 ${cell.runs} 次` : "")
+          + (cell.detail ? `\n${cell.detail}` : "")
+        : "无记录"}`;
+      return `<span class="ops-hm-cell ops-hm-${st || "none"}" title="${escapeHtml(tip)}"></span>`;
+    }).join("");
+    return `<div class="ops-hm-row"><span class="ops-hm-task">${escapeHtml(OPS_TASK_LABEL[t] || t)}</span><span class="ops-hm-cells">${cells}</span></div>`;
+  }).join("");
+  const last = dates[dates.length - 1];
+  return `<div class="ops-heatmap">
+      <div class="ops-hm-months">${monthsRow}</div>
+      ${rows}
+      <div class="ops-hm-caption">
+        <span class="ops-muted">截至 ${last}</span>
+        <span class="ops-hm-legend">
+          <span class="ops-hm-cell ops-hm-none"></span>无记录
+          <span class="ops-hm-cell ops-hm-ok"></span>正常
+          <span class="ops-hm-cell ops-hm-skip"></span>跳过
+          <span class="ops-hm-cell ops-hm-fail"></span>失败
+        </span>
+      </div>
+    </div>`;
+}
 // 页级导航（圆桌/论坛/交易/设置/关于）已统一收口到 06-pages.js 的 bindNav()；
 // 此处仅保留非页级入口（主题切换 + 顶栏健康度徽标）。
 document.getElementById("btn-theme").onclick = toggleTheme;

@@ -421,6 +421,44 @@ html[data-theme="light"] .theme-btn .ico-sun { display: block; }
   .ops-table tr.ops-row-bad { background: rgba(248,81,73,.05); }
 }
 
+/* ---- 运行热力图（GitHub 贡献格子风）：行=任务，列=近 30 天 ---- */
+/* 热力图：GitHub 贡献格子风（2026-12-02）。配色取 GitHub 明暗两套官方色板；
+   尺寸走 CSS 变量，月份标尺与格列共用同一套变量保证对齐。 */
+.ops-heatmap {
+  --hm-cell: 11px; --hm-gap: 3px; --hm-task: 64px;
+  margin: 0; font-size: var(--fs-xs);
+}
+.ops-hm-months {
+  display: flex;
+  margin-left: calc(var(--hm-task) + var(--sp-2));
+  margin-bottom: 4px; color: var(--muted); font-size: 10px;
+}
+.ops-hm-month { flex: none; white-space: nowrap; overflow: visible; }
+.ops-hm-row { display: flex; align-items: center; gap: var(--sp-2); margin: 3px 0; }
+.ops-hm-task { flex: none; width: var(--hm-task); font-size: var(--fs-xs); color: var(--muted); text-align: right; }
+.ops-hm-cells { display: flex; gap: var(--hm-gap); overflow-x: auto; padding-bottom: 2px; min-width: 0; }
+.ops-hm-cell {
+  flex: none; width: var(--hm-cell); height: var(--hm-cell); border-radius: 2px;
+  background: #161b22; cursor: default;   /* GitHub 暗色空格 */
+}
+.ops-hm-ok   { background: #26a641; }
+.ops-hm-skip { background: #d29922; }
+.ops-hm-fail { background: #f85149; }
+html[data-theme="light"] .ops-hm-cell { background: #ebedf0; }   /* GitHub 亮色空格 */
+html[data-theme="light"] .ops-hm-ok   { background: #40c463; }
+html[data-theme="light"] .ops-hm-skip { background: #d4a72c; }
+html[data-theme="light"] .ops-hm-fail { background: #da3633; }
+.ops-hm-caption {
+  display: flex; align-items: center; gap: var(--sp-2);
+  font-size: var(--fs-xs); margin-top: 4px; flex-wrap: wrap;
+}
+.ops-hm-legend { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; color: var(--muted); }
+.ops-hm-legend .ops-hm-cell { width: 10px; height: 10px; }
+@media (max-width: 768px) {
+  .ops-heatmap { --hm-cell: 9px; --hm-gap: 2px; --hm-task: 56px; }
+  .ops-hm-legend { margin-left: 0; }
+}
+
 /* ============ 通用 ============ */
 .hidden { display: none !important; }
 
@@ -616,7 +654,7 @@ html[data-theme="light"] .theme-btn .ico-sun { display: block; }
 }
 
 /* ============ 圆桌讨论 ============ */
-.rt-page { max-width: 980px; margin: 0 auto; padding: 4px 2px 48px; }
+.rt-page { max-width: 1080px; margin: 0 auto; padding: 4px 2px 48px; }  /* 2026-12-03 与 .page 统一（原 980px 偏窄） */
 .rt-head { display: flex; align-items: flex-start; gap: 14px; flex-wrap: wrap; margin-bottom: 18px; }
 .rt-head h1 { font-size: 24px; margin: 0 0 4px; }
 .rt-sub { color: var(--muted); font-size: 13px; margin: 0; }
@@ -624,6 +662,11 @@ html[data-theme="light"] .theme-btn .ico-sun { display: block; }
 .rt-head-actions { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; }
 
 .rt-indices { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+/* 共识回测区 6 卡固定 3+3 两行（2026-12-03）：auto-fit 在 1080px 下会挤成一行且宽窄不一 */
+.qr-bt-indices { grid-template-columns: repeat(3, 1fr); }
+@media (max-width: 768px) {
+  .qr-bt-indices { grid-template-columns: repeat(2, 1fr); }
+}
 .rt-index {
   background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px;
 }
@@ -1645,6 +1688,31 @@ td.chief-dev { font-variant-numeric: tabular-nums; }
 .qr-bar label { display: inline-flex; align-items: center; gap: var(--sp-2); color: var(--muted); font-size: var(--fs-sm); }
 .qr-bar input[type="date"] { padding: 5px 8px; }
 .qr-grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-4); margin-top: var(--sp-4); align-items: start; }
+/* 实验页容器：与其他页面 .page 统一宽度（2026-12-03，原无 max-width 全宽偏宽） */
+.qr-view { max-width: 1080px; margin: 0 auto; }
+/* 页头下的控制条：meta 单独一行（provider/model/tokens 文案较长） */
+.qr-view .qr-bar { margin-bottom: 0; }
+.qr-view #qr-meta { display: block; margin-top: var(--sp-2); font-size: var(--fs-sm); }
+/* 顶部双栏：左侧「圆桌 · 合并版实验」卡，右侧 GitHub 风热力图；窄屏纵向堆叠 */
+.qr-top-grid { display: grid; grid-template-columns: minmax(0, 1fr) max-content; gap: var(--sp-4); align-items: stretch; }
+.qr-top-grid .qr-hm-panel { display: flex; flex-direction: column; justify-content: center; }
+@media (max-width: 1100px) { .qr-top-grid { grid-template-columns: 1fr; } }
+
+/* 实验页排版统一（2026-12-03）：三层字阶 + 标题/操作分组。
+   长正文 fs-md 14px / 辅助说明 fs-sm 13px / 表格 fs-xs 12px（全局 qr-table）；
+   h3 改左对齐成组（标题+灰色副题），操作控件收进 .qr-h3-acts 右对齐。 */
+.qr-view .panel h3 { justify-content: flex-start; }
+.qr-view .panel h3 .muted { font-weight: 400; }
+.qr-h3-acts { margin-left: auto; display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
+/* 长正文统一 14px（席位观点 / 解读正文）：原 fs-sm 13px 与解读 md 正文 14px 混用 */
+.qr-view-text { font-size: var(--fs-md); }
+#qr-read-body.md-body { font-size: var(--fs-md); }
+/* 辅助说明统一 13px：回测口径说明、解读存档时间（原为默认 14px 正文级） */
+.qr-view #qr-bt-body > p.muted,
+.qr-view #qr-read-body > p.muted { font-size: var(--fs-sm); line-height: 1.6; }
+/* 席位卡标题升到 14px 与正文区分，判断计数回落 13px 弱化 */
+.qr-seat summary { font-size: var(--fs-md); font-weight: 600; }
+.qr-seat summary .muted { margin-left: var(--sp-2); font-size: var(--fs-sm); font-weight: 400; }
 .qr-error { margin-top: var(--sp-2); padding: var(--sp-2) var(--sp-3); border-left: 3px solid var(--yellow);
   background: rgba(210,153,34,.10); color: var(--text); font-size: var(--fs-sm); line-height: 1.6; }
 .qr-seat { border: 1px solid var(--border); border-radius: var(--radius-md); padding: var(--sp-2) var(--sp-3); margin-bottom: var(--sp-2); }

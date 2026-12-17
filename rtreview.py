@@ -20,12 +20,14 @@
 
 import json
 import re
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import func
 
-from db import (MarketPrice, NewsInjectLog, NewsItem, Project, RtReview,
+from db import (ConsensusRead, MarketPrice, NewsInjectLog, NewsItem, Project, RtReview,
                 RoundtablePost, RoundtableSeat)
+from datasource import fetch_fund_nav_recent, fetch_hist, normalize_market
 from newsai import norm_code
 
 # ---------------- 常量 ----------------
@@ -884,3 +886,282 @@ def interpret_daily(db, session: str) -> tuple:
                 body = body[:idx]
         parts.append(f"### {hname} 窗口\n\n{body}")
     return ("## 共识回测解读 · " + label + "\n\n" + "\n\n---\n\n".join(parts), snap)
+
+
+# ---------------- 盘后核对：当日实际涨跌 vs 共识方向（2026-12-05） ----------------
+# 盘前/盘后解读此前读同一份「成熟收益样本」，而 T+1 收益只在晚间入库（收盘价
+# 晚间才有），同日 9:00 与 15:30 之间成熟集合永远不变 → 盘后必然与盘前相同，
+# 被去重规则永久跳过（结构性空转）。盘后改为完全独立的核对：
+#   当日 8:50 共识的方向判断  vs  当日实际涨跌（收盘 vs 前一交易日收盘）。
+# 15:30 收盘后腾讯日线已含当日 K 线；行情获取三层：实际线（MarketPrice）已有
+# 当日收盘 → 零网络直算，否则并发实时拉取（基金走 30 天窄窗口），拉不到标待定。
+# 判定仍走机械 verdict_of，不让 LLM 编故事。
+
+VERIFY_MIN_CODES = 1  # 可判定标的少于该数才跳过（组合多为基金+观望，1 个明确方向也有核对价值）
+
+_DIR_CN = {"up": "看多", "down": "看空", "split": "分歧", None: "观望"}
+_VERDICT_CN = {"hit": "✅ 命中", "miss": "❌ 落空", "flat": "— 不计", "pending": "⏳ 待定"}
+
+
+def _consensus_dir(votes: list) -> tuple:
+    """一个标的的多席位方向票 → (共识方向, 票数描述)。
+
+    up/down 才是可核对的交易方向，取票数多者；无 up/down 票 → None（观望）；
+    平票 → "split"（分歧，不可判对错）。
+    """
+    n_up = sum(1 for d in votes if d == "up")
+    n_down = sum(1 for d in votes if d == "down")
+    others = len(votes) - n_up - n_down
+    tail = f"（另 {others} 票观望）" if others else ""
+    if n_up == 0 and n_down == 0:
+        return None, f"{others} 票观望"
+    if n_up > n_down:
+        return "up", f"看多 {n_up} : 看空 {n_down}" + tail
+    if n_down > n_up:
+        return "down", f"看空 {n_down} : 看多 {n_up}" + tail
+    return "split", f"看多 {n_up} : 看空 {n_down}" + tail
+
+
+def _change_from_series(rows, date_s: str) -> tuple:
+    """[(date, close)] 升序 → (ret%, detail)。缺当日或前收 → (None, 人话原因)。"""
+    prev = None
+    for d, c in (rows or []):
+        if not c:
+            continue
+        if d == date_s:
+            if not prev or prev <= 0:
+                return None, "缺前一交易日收盘"
+            return round((c / prev - 1) * 100, 2), f"收盘 {prev} → {c}"
+        if d < date_s:
+            prev = c
+    return None, "当日行情未出（或净值未更新）"
+
+
+def _db_day_change(db, project_id: int, date_s: str):
+    """零网络快路径：实际线（MarketPrice）已有 date_s 当日收盘 → 直接算涨跌。
+
+    返回 ret% 或 None（实际线未更新到当日 → 调用方走实时拉取）。
+    """
+    rows = (db.query(MarketPrice.date, MarketPrice.close)
+            .filter(MarketPrice.project_id == project_id, MarketPrice.date <= date_s)
+            .order_by(MarketPrice.date.desc()).limit(2).all())
+    if rows and rows[0][0] == date_s and len(rows) == 2 and rows[1][1]:
+        c, prev = rows[0][1], rows[1][1]
+        if c and prev > 0:
+            return round((c / prev - 1) * 100, 2)
+    return None
+
+
+def _live_change(code: str, market: str, date_s: str, log=print) -> tuple:
+    """实时拉日线取 date_s 当日涨跌（收盘 vs 前一交易日收盘）。
+
+    场外基金走 30 天窄窗口净值（365 天全量在本 VPS 上要几十秒，核对用不到）；
+    场内走腾讯日线（15:30 收盘后已含当日 K 线）。
+    返回 (ret, detail)。ret=None 表示当日行情未可用。
+    """
+    try:
+        if market == "fund":
+            rows, _src = fetch_fund_nav_recent(code, days=30)
+        else:
+            rows, _src = fetch_hist(code, market, days=15)
+        return _change_from_series(rows, date_s)
+    except Exception as e:
+        log(f"  {code} 行情拉取失败：{type(e).__name__}: {e}")
+        return None, "行情拉取失败"
+
+
+def verify_daily(db, date_s: str, log=print) -> tuple:
+    """盘后核对正文 + 快照。与 interpret_daily（盘前回测）完全独立。
+
+    行情获取三层：① MarketPrice 实际线已有当日收盘 → 零网络直算；
+    ② 其余标的并发实时拉取（基金窄窗口）；③ 拉不到如实标待定。
+    快照结构 {"kind": "verify", ...}，与盘前的 {"t1","t5"} 结构天然不同，
+    不存在「快照相同被去重」的可能。
+    """
+    calls = db.query(RtReview).filter(RtReview.date == date_s).all()
+    by_code = {}
+    for c in calls:
+        e = by_code.setdefault(c.code, {"name": c.name or "", "dirs": []})
+        e["dirs"].append(c.direction)
+    entries = sorted(by_code.items())          # [(code, {name, dirs}), ...]
+    # 第一层：零网络；第二层：并发实时拉取
+    changes = {}                               # code -> (ret, detail)
+    live_tasks = []
+    for code, _e in entries:
+        p = _project_by_code(db, code)
+        if not p:
+            changes[code] = (None, "无项目档案")
+            continue
+        ret = _db_day_change(db, p.id, date_s)
+        if ret is not None:
+            changes[code] = (ret, "实际线已有当日收盘")
+        else:
+            live_tasks.append((code, normalize_market(p.market)))
+    if live_tasks:
+        with ThreadPoolExecutor(max_workers=min(4, len(live_tasks))) as pool:
+            futs = {pool.submit(_live_change, c, m, date_s, log): c
+                    for c, m in live_tasks}
+            for fut, code in futs.items():
+                changes[code] = fut.result()
+
+    rows, n_hit, n_miss, n_flat, n_pending = [], 0, 0, 0, 0
+    for code, e in entries:
+        cdir, votes_s = _consensus_dir(e["dirs"])
+        ret, detail = changes.get(code, (None, "无项目档案"))
+        if cdir in ("up", "down"):
+            v = verdict_of(cdir, ret)          # ret=None → pending，机械判定
+        else:
+            v = "flat" if ret is not None else "pending"   # 观望/分歧无法判对错
+        if v == "hit":
+            n_hit += 1
+        elif v == "miss":
+            n_miss += 1
+        elif v == "flat":
+            n_flat += 1
+        else:
+            n_pending += 1
+        rows.append({"code": code, "name": e["name"], "dir": cdir, "votes": votes_s,
+                     "ret": ret, "verdict": v, "detail": detail})
+    scoreable = n_hit + n_miss
+    rate = round(n_hit / scoreable * 100, 1) if scoreable else None
+    # 排序：可判定的在前，其余按代码稳定排序
+    rows.sort(key=lambda r: (0 if r["verdict"] in ("hit", "miss") else 1, r["code"]))
+
+    head = (f"## 盘后核对 · {date_s} 实际涨跌 vs 共识方向\n\n"
+            "> 盘后独立于盘前回测：当日 8:50 共识的方向判断，与当日收盘实际涨跌"
+            "（收盘 vs 前一交易日收盘）机械比对。场外基金净值晚间才出，如实标待定；"
+            "T+1 / T+5 成熟样本回测见盘前解读。\n")
+    if not rows:
+        return (head + "\n当日无结构化方向判断，无法核对。\n",
+                {"kind": "verify", "date": date_s, "n_codes": 0, "hits": 0, "misses": 0,
+                 "flat": 0, "pending": 0, "scoreable": 0, "hit_rate": None, "rows": []})
+
+    lines = ["### 结论", ""]
+    summary = f"共核对 {len(rows)} 个标的"
+    if scoreable:
+        summary += f"：可判 {scoreable} 个，命中 {n_hit} / 落空 {n_miss}，**命中率 {rate}%**"
+    if n_flat:
+        summary += f"；观望/分歧/无效波动 {n_flat} 个不计"
+    if n_pending:
+        summary += f"；待定 {n_pending} 个（行情/净值未出）"
+    lines += [f"- {summary}", ""]
+    for d in ("up", "down"):
+        sub = [r for r in rows if r["dir"] == d]
+        sc = [r for r in sub if r["verdict"] in ("hit", "miss")]
+        if sc:
+            h = sum(1 for r in sc if r["verdict"] == "hit")
+            lines.append(f"- {_DIR_CN[d]}共识 {len(sub)} 个：命中 {h}/{len(sc)}"
+                         f"（{round(h / len(sc) * 100, 1)}%）")
+    if n_pending:
+        lines.append("- 待定标的明日盘点时会由每日任务渐进补算（不影响今日命中率）")
+    lines += ["", "### 逐标的核对", "",
+              "| 标的 | 共识方向 | 当日涨跌 | 判定 |",
+              "|---|---|---|---|"]
+    for r in rows:
+        ret_s = f"{r['ret']:+.2f}%" if r["ret"] is not None else r["detail"]
+        lines.append(f"| {r['name'] or r['code']}（{r['code']}） "
+                     f"| {_DIR_CN.get(r['dir'], r['dir'] or '观望')} · {r['votes']} "
+                     f"| {ret_s} | {_VERDICT_CN.get(r['verdict'], r['verdict'])} |")
+    snap = {"kind": "verify", "date": date_s, "n_codes": len(rows),
+            "hits": n_hit, "misses": n_miss, "flat": n_flat,
+            "pending": n_pending, "scoreable": scoreable, "hit_rate": rate,
+            "rows": rows}
+    return (head + "\n" + "\n".join(lines) + "\n", snap)
+
+
+# ---------------- 每日解读生成的前置约束（2026-12-01） ----------------
+# 手动点击与服务器 cron 共用同一套判定，杜绝「无效生成 / 重复生成」。
+#
+# 2026 年 A 股休市日（上交所 2025-12-22 公告，上证公告〔2025〕45号）：
+# 元旦 1/1-1/3；春节 2/15-2/23；清明 4/4-4/6；劳动节 5/1-5/5；
+# 端午 6/19-6/21；中秋 9/25-9/27；国庆 10/1-10/7。周末按 weekday 判定。
+# 维护提示：换年只需更新下方集合；无日历数据时宁可保守跳过，不误生成。
+CN_MARKET_HOLIDAYS_2026 = {
+    "2026-01-01", "2026-01-02",                      # 元旦 1/1-1/3（1/3 是周六，周末已覆盖）
+    "2026-02-16", "2026-02-17", "2026-02-18", "2026-02-19", "2026-02-20", "2026-02-23",  # 春节 2/15-2/23
+    "2026-04-06",                                    # 清明 4/4-4/6（4/4-4/5 周末）
+    "2026-05-01", "2026-05-04", "2026-05-05",        # 劳动节 5/1-5/5（5/2-5/3 周末）
+    "2026-06-19",                                    # 端午 6/19-6/21（6/20-6/21 周末）
+    "2026-09-25",                                    # 中秋 9/25-9/27（9/26-9/27 周末）
+    "2026-10-01", "2026-10-02", "2026-10-05", "2026-10-06", "2026-10-07",  # 国庆 10/1-10/7
+}
+
+MIN_BACKTEST_SAMPLES = 10  # 回测底盘最小样本数：低于此统计不可靠，不生成解读
+
+# 盘前解读的时段约束：北京时间 9:15（开盘）之后，盘前解读失去意义，不可再生成。
+# 定时任务 9:00 触发，留 15 分钟人工兜底窗口；补录历史日期不受此限。
+PRE_CUTOFF_HM = (9, 15)
+# 盘后解读的时段约束：生成窗口 = 当日收盘（15:00）至当日午夜（24:00）。
+# 0 点之后已是次日，「当日盘后」失去语义（且次日盘后应由次日 cron 在 15:30 生成）；
+# 补录历史日期不受此限。
+POST_OPEN_HM = (15, 0)
+
+
+def _now_cn() -> datetime:
+    """当前北京时间（服务器存 UTC，统一 +8）。"""
+    return datetime.utcnow() + timedelta(hours=8)
+
+
+def is_cn_trading_day(date_s: str) -> bool:
+    """是否 A 股交易日（北京时间日期）。周末 + 已知节假日为休市。"""
+    try:
+        d = datetime.strptime(date_s, "%Y-%m-%d")
+    except (ValueError, TypeError):
+        return False
+    if d.weekday() >= 5:
+        return False
+    return date_s not in CN_MARKET_HOLIDAYS_2026
+
+
+def daily_read_guard(db, session: str, date_s: str) -> tuple:
+    """生成每日解读前的统一约束；返回 (ok: bool, reason: str)。
+
+    顺序（先便宜后昂贵）：
+      1. session 合法；
+      2. 同日同段幂等（数据库唯一键之外的前置判定，给出人话原因）；
+      2.5 盘前时段约束：生成「今天」的盘前解读且已过北京 9:15 → 拒绝（补录历史日期不受限）；
+      3. 非交易日不生成；
+      4. 当日无圆桌共识数据不生成；
+      5. 盘前：回测底盘不足（T+1 成熟样本 < MIN_BACKTEST_SAMPLES）不生成；
+         盘后：可判定标的不足（< VERIFY_MIN_CODES，当日收盘行情未可用或共识
+         多为观望）不生成——盘后是独立的「当日实际 vs 共识方向」核对，不再复用
+         成熟样本回测，与盘前不存在快照相同的问题。
+    注意第 5 步需要解读正文，故把结果一并返回：
+        (ok, reason, content_or_None, snapshot_or_None)
+    """
+    if session not in ("pre", "post"):
+        return (False, "session 必须是 pre（盘前）或 post（盘后）", None, None)
+    exists = (db.query(ConsensusRead)
+              .filter(ConsensusRead.date == date_s, ConsensusRead.session == session).first())
+    if exists:
+        return (False, "今日该时段解读已生成，每时段仅允许一次", None, None)
+    now_cn = _now_cn()
+    if (session == "pre" and date_s == now_cn.strftime("%Y-%m-%d")
+            and (now_cn.hour, now_cn.minute) >= PRE_CUTOFF_HM):
+        return (False, "已过盘前时段（北京 9:15 后不可生成盘前解读，盘前由定时任务 9:00 自动生成）",
+                None, None)
+    if (session == "post" and date_s == now_cn.strftime("%Y-%m-%d")
+            and (now_cn.hour, now_cn.minute) < POST_OPEN_HM):
+        # 0 点 ~ 15:00 之间：当日尚未收盘，生成「当日盘后」没有语义（0 点后尤其不该有）
+        return (False, "未到盘后时段（当日盘后解读只能在北京 15:00 收盘后至当日 24:00 前生成）",
+                None, None)
+    if not is_cn_trading_day(date_s):
+        return (False, f"{date_s} 为周末或节假日，A 股休市不生成解读", None, None)
+    n_post = (db.query(func.count(RoundtablePost.id))
+              .filter(RoundtablePost.date == date_s).scalar() or 0)
+    if not n_post:
+        return (False, f"{date_s} 暂无当日圆桌共识观点，不生成解读", None, None)
+    if session == "pre":
+        content, snap = interpret_daily(db, session)
+        n_t1 = ((snap.get("t1") or {}).get("n") or 0)
+        if n_t1 < MIN_BACKTEST_SAMPLES:
+            return (False, f"回测底盘不足（T+1 成熟样本 {n_t1} 条 < {MIN_BACKTEST_SAMPLES}），不生成解读",
+                    None, None)
+    else:
+        content, snap = verify_daily(db, date_s)
+        n_sc = (snap.get("scoreable") or 0)
+        if n_sc < VERIFY_MIN_CODES:
+            return (False, f"可判定标的不足（{n_sc} 个 < {VERIFY_MIN_CODES}）："
+                           "当日收盘行情未可用或共识多为观望，不生成盘后核对",
+                    None, None)
+    return (True, "", content, snap)

@@ -196,6 +196,11 @@ def build_context_header(u, db, sid=None) -> str:
         L.append("- 尚未做纪律审视（未产出投资目标 / 计划 / 规则 / 纪律四件套；"
                  "请以上述「风险偏好」为当前执行依据，不要自行编造纲领）")
 
+    # 组合纪律规则 R1–R8（2026-12-03 正式发布）：位于四件套之上的硬性约束，
+    # 约束主事所有调仓建议。文本单一来源 portfolio_rules.py（正式文档论坛 thread 178）。
+    from portfolio_rules import RULES_PROMPT_BLOCK
+    L.append(RULES_PROMPT_BLOCK)
+
     L.append("## 最近一次主事会话与执行结果")
     last = (db.query(ChiefSession)
             .filter(or_(ChiefSession.owner_id == u.id, ChiefSession.owner_id.is_(None)))

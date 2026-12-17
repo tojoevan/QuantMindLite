@@ -10,34 +10,47 @@ async function renderQuickRound() {
   const main = document.getElementById("main");
   main.innerHTML = `
     <div id="quickround-view" class="qr-view">
-      <div class="panel">
-        <h3>圆桌 · 合并版实验</h3>
-        <div class="qr-bar">
-          <label>日期 <input type="date" id="qr-date" value="${qrToday()}"></label>
-          <button class="btn-mini" id="qr-run" type="button">一次调用生成</button>
-          <button class="btn-mini" id="qr-adopt" type="button">采纳到原圆桌</button>
-          <span class="muted" id="qr-meta"></span>
+      <div class="page-head">
+        <div>
+          <h1>圆桌 · 合并版实验</h1>
+          <p class="page-sub">一次提示词带全部席位设定与同一份简报，只调用一次 LLM；生成后自动采纳到正式观点 / 复盘 / 论坛，旧圆桌页不受影响 · 每日北京 8:50 定时执行</p>
         </div>
-        <p class="muted">一次提示词带上全部席位设定与同一份简报，后端只调用一次 LLM。结果存独立表；点「采纳到原圆桌」才写入正式观点与复盘，否则原页面完全不受影响。</p>
-        <div id="qr-error" class="qr-error hidden"></div>
       </div>
-      <div class="qr-grid">
-        <div class="panel"><h3>合并版 · 一次调用</h3><div id="qr-merged" class="muted">加载中…</div></div>
-        <div class="panel"><h3>原版 · 席位原文</h3><div id="qr-original" class="muted">加载中…</div></div>
+      <div class="qr-top-grid">
+        <div class="panel">
+          <div class="qr-bar">
+            <label>日期 <input type="date" id="qr-date" value="${qrToday()}"></label>
+            <button class="btn-mini" id="qr-run" type="button" title="每日北京 8:50 自动执行；未生成时可在此手动触发，生成后自动采纳">定时生成</button>
+            <span class="muted" id="qr-meta"></span>
+          </div>
+          <div id="qr-error" class="qr-error hidden"></div>
+        </div>
+        <div class="panel qr-hm-panel" id="qr-hm-panel" hidden>
+          <div id="qr-hm-box"><span class="muted">加载中…</span></div>
+        </div>
       </div>
+      <div class="panel"><h3><span>合并版 · 一次调用 <span class="muted">8 席位逐条展开 · 点标题折叠</span></span>
+          <span class="qr-h3-acts">
+            <button class="btn-mini ghost" id="qr-fold" title="折叠所有席位，只看标题与判断数">全部折叠</button>
+            <button class="btn-mini ghost" id="qr-expand" title="展开所有席位，阅读完整观点与判断表">全部展开</button>
+          </span></h3><div id="qr-merged" class="muted">加载中…</div></div>
       <div class="panel" id="qr-bt-panel">
-        <h3>共识回测 <span class="muted">净方向分 vs 实际市场收益 · 全部观点日（含手工/合并版）</span>
-          <select id="qr-bt-horizon" class="rt-date-sel" title="判定窗口">
-            <option value="t1">T+1</option><option value="t5">T+5</option>
-          </select>
+        <h3><span>共识回测 <span class="muted">净方向分 vs 实际市场收益 · 全部观点日</span></span>
+          <span class="qr-h3-acts">
+            <select id="qr-bt-horizon" class="rt-date-sel" title="判定窗口">
+              <option value="t1">T+1</option><option value="t5">T+5</option>
+            </select>
+          </span>
         </h3>
         <div id="qr-bt-body"><span class="muted">加载中…</span></div>
       </div>
       <div class="panel" id="qr-read-panel">
-        <h3>数据解读 <span class="muted">盘前 / 盘后各一份 · 每份含 T+1 与 T+5 双窗口</span>
-          <select id="qr-read-key" class="rt-date-sel" title="选择日期与时段"></select>
-          <button class="btn-mini" id="qr-read-pre" type="button">生成盘前</button>
-          <button class="btn-mini" id="qr-read-post" type="button">生成盘后</button>
+        <h3><span>数据解读 <span class="muted">盘前 = T+1/T+5 回测 · 盘后 = 当日实际涨跌 vs 共识方向核对</span></span>
+          <span class="qr-h3-acts">
+            <select id="qr-read-key" class="rt-date-sel" title="选择日期与时段"></select>
+            <button class="btn-mini" id="qr-read-pre" type="button">生成盘前</button>
+            <button class="btn-mini" id="qr-read-post" type="button">生成盘后</button>
+          </span>
         </h3>
         <div id="qr-read-body"><span class="muted">加载中…</span></div>
       </div>
@@ -53,20 +66,44 @@ async function renderQuickRound() {
         </div>
         <div id="qr-trade-list" class="qr-trade-list"><span class="muted">加载中…</span></div>
       </div>
+      <div class="panel" id="qr-eq-panel">
+        <h3><span>总仓位收益曲线 <span class="muted">实际（市值+已实现） vs 共识预测线</span></span>
+          <span class="qr-h3-acts">
+            <select id="qr-eq-horizon" class="rt-date-sel" title="判定窗口">
+              <option value="t1">T+1</option><option value="t5">T+5</option>
+            </select>
+          </span>
+        </h3>
+        <div id="qr-eq-chart" class="chart"><span class="muted">加载中…</span></div>
+      </div>
     </div>`;
   document.getElementById("qr-date").onchange = () => qrLoad();
   const run = document.getElementById("qr-run");
   run.classList.toggle("hidden", !(me && me.is_admin));
   run.onclick = qrGenerate;
-  const adopt = document.getElementById("qr-adopt");
-  adopt.classList.toggle("hidden", !(me && me.is_admin));
-  adopt.onclick = qrAdopt;
   document.getElementById("qr-bt-horizon").onchange = () => qrLoadBacktest();
+  // 席位一键折叠 / 展开：作用于「合并版 · 一次调用」内全部 <details class="qr-seat">
+  document.getElementById("qr-fold").onclick = () =>
+    document.querySelectorAll("#qr-merged details.qr-seat").forEach(d => { d.open = false; });
+  document.getElementById("qr-expand").onclick = () =>
+    document.querySelectorAll("#qr-merged details.qr-seat").forEach(d => { d.open = true; });
   const isAdmin = !!(me && me.is_admin);
   const pre = document.getElementById("qr-read-pre");
   const post = document.getElementById("qr-read-post");
   pre.classList.toggle("hidden", !isAdmin);
   post.classList.toggle("hidden", !isAdmin);
+  // 盘前按钮：北京 9:15 后禁用（盘前解读只在开盘前有意义，定时任务 9:00 已自动生成）
+  // 盘后按钮：北京 0:00–15:00 禁用（收盘前生成「当日盘后」没有语义；0 点后次日盘后更不该生成）
+  const cnNow = new Date(Date.now() + 8 * 3600 * 1000);
+  const cnHm = cnNow.getUTCHours() * 60 + cnNow.getUTCMinutes();
+  if (cnHm >= 9 * 60 + 15) {
+    pre.disabled = true;
+    pre.title = "已过盘前时段（北京 9:15 后不可生成盘前解读）";
+  }
+  if (cnHm < 15 * 60) {
+    post.disabled = true;
+    post.title = "未到盘后时段（当日盘后只能在北京 15:00 收盘后至 24:00 前生成）";
+  }
   pre.onclick = () => qrGenerateRead("pre");
   post.onclick = () => qrGenerateRead("post");
   document.querySelectorAll("#qr-trade-panel .qr-act").forEach(b => {
@@ -76,10 +113,14 @@ async function renderQuickRound() {
     };
   });
   document.getElementById("qr-trade-add").onclick = qrTradeAdd;
+  document.getElementById("qr-eq-horizon").onchange = () => qrLoadEquity();
+  window.addEventListener("resize", () => { if (qrEqChart) qrEqChart.resize(); });
+  await qrLoadHeatmap();
   await qrLoad();
   await qrLoadBacktest();
   await qrLoadReads();
   await qrLoadTrades();
+  await qrLoadEquity();
 }
 
 async function qrLoad() {
@@ -89,7 +130,6 @@ async function qrLoad() {
     qrPaint();
   } catch (e) {
     document.getElementById("qr-merged").textContent = "加载失败：" + e.message;
-    document.getElementById("qr-original").textContent = "—";
   }
 }
 
@@ -98,7 +138,7 @@ function qrPaint() {
   const run = qrData.run;
   const meta = document.getElementById("qr-meta");
   const err = document.getElementById("qr-error");
-  const adoptBtn = document.getElementById("qr-adopt");
+  const runBtn = document.getElementById("qr-run");
   if (run) {
     const base = `${run.provider || "—"} / ${run.model || "—"} · ${run.prompt_tokens + run.completion_tokens} tokens · ${(run.duration_ms / 1000).toFixed(1)}s`;
     meta.textContent = run.adopted_at
@@ -106,15 +146,26 @@ function qrPaint() {
       : base + " · 未采纳";
     err.textContent = run.error || "";
     err.classList.toggle("hidden", !run.error);
-    if (adoptBtn) {
-      adoptBtn.disabled = !!run.error || !(run.seats || []).length;
-      adoptBtn.textContent = run.adopted_at ? "重新采纳" : "采纳到原圆桌";
+    // 定时按钮状态：已生成→禁用（不重复触发）；失败→可重试；旧数据已生成未采纳→补采纳
+    if (run.adopted_at) {
+      runBtn.disabled = true;
+      runBtn.textContent = "今日已定时生成";
+    } else if (run.error) {
+      runBtn.disabled = false;
+      runBtn.textContent = "生成失败 · 重试";
+    } else if ((run.seats || []).length) {
+      runBtn.disabled = false;
+      runBtn.textContent = "已生成 · 补采纳";
+    } else {
+      runBtn.disabled = false;
+      runBtn.textContent = "定时生成";
     }
   } else {
-    meta.textContent = "尚无合并版结果";
+    meta.textContent = "尚无合并版结果（每日 8:50 定时任务自动生成）";
     err.textContent = "";
     err.classList.add("hidden");
-    if (adoptBtn) adoptBtn.disabled = true;
+    runBtn.disabled = false;
+    runBtn.textContent = "定时生成";
   }
 
   const merged = document.getElementById("qr-merged");
@@ -131,62 +182,97 @@ function qrPaint() {
       <div class="qr-view-text">${escapeHtml(s.view || "")}</div>
       ${js ? `<table class="qr-table"><thead><tr><th>标的</th><th>方向</th><th>依据</th><th>置信</th></tr></thead><tbody>${js}</tbody></table>` : ""}
     </details>`;
-  }).join("") : "尚无合并版结果，点「一次调用生成」试试。";
+  }).join("") : "尚无合并版结果（每日北京 8:50 定时生成，未生成时可点上方「定时生成」手动触发）。";
+}
 
-  const original = document.getElementById("qr-original");
-  const posts = qrData.original || [];
-  original.classList.toggle("muted", !posts.length);
-  original.innerHTML = posts.length ? posts.map(p => `<details class="qr-seat">
-    <summary>${escapeHtml(p.name)} <span class="muted">${escapeHtml(p.source || "")} · ${escapeHtml(cnTime(p.updated_at))}</span></summary>
-    <div class="qr-view-text">${escapeHtml(p.content || "")}</div>
-  </details>`).join("") : "当日原版没有席位观点。";
+// 运行热力图：与关于页同一份数据（/api/ops/heatmap，管理员），渲染到实验页顶部。
+// 渲染函数复用 04-about-users.js 的 renderOpsHeatmap（脚本全局可见）。
+async function qrLoadHeatmap() {
+  const panel = document.getElementById("qr-hm-panel");
+  const box = document.getElementById("qr-hm-box");
+  if (!panel || !box) return;
+  if (!(me && me.is_admin)) { panel.hidden = true; return; }
+  try {
+    const hm = await API("GET", "/api/ops/heatmap?days=30");
+    const html = renderOpsHeatmap(hm);
+    if (!html) { panel.hidden = true; return; }
+    box.innerHTML = html;
+    panel.hidden = false;
+  } catch (e) {
+    // 热力图失败不拖垮页面主内容
+    panel.hidden = true;
+  }
+}
+
+// ===== 总仓位收益曲线 + 共识预测线 =====
+let qrEqChart = null;
+
+async function qrLoadEquity() {
+  const el = document.getElementById("qr-eq-chart");
+  if (!el) return;
+  const horizon = document.getElementById("qr-eq-horizon").value;
+  try {
+    const r = await API("GET", "/api/quickround/equity?horizon=" + encodeURIComponent(horizon));
+    qrPaintEquity(r);
+  } catch (e) {
+    el.innerHTML = `<span class="muted">加载失败：${escapeHtml(e.message)}</span>`;
+  }
+}
+
+function qrPaintEquity(r) {
+  const el = document.getElementById("qr-eq-chart");
+  if (!el) return;
+  if (typeof window.echarts === "undefined") {
+    el.innerHTML = '<div class="chart-fallback">图表库（ECharts）加载失败，曲线暂无法显示。请刷新页面重试。</div>';
+    return;
+  }
+  if (!(r.dates || []).length) {
+    el.innerHTML = `<span class="muted">${escapeHtml(r.note || "暂无数据")}</span>`;
+    return;
+  }
+  qrEqChart = echarts.getInstanceByDom(el) || echarts.init(el);
+  const ct = chartTheme();
+  qrEqChart.setOption({
+    backgroundColor: "transparent",
+    tooltip: { trigger: "axis", valueFormatter: (v) => (v == null ? "-" : v + "%") },
+    legend: { textStyle: { color: ct.axis }, data: ["实际 · 总仓位", "预测 · 共识"] },
+    grid: { left: 48, right: 16, top: 32, bottom: 28 },
+    xAxis: { type: "category", data: r.dates, axisLabel: { color: ct.axis } },
+    yAxis: { type: "value", axisLabel: { color: ct.axis, formatter: "{value}%" },
+             splitLine: { lineStyle: { color: ct.axis, opacity: 0.15 } } },
+    series: [
+      { name: "实际 · 总仓位", type: "line", data: r.actual, showSymbol: false,
+        itemStyle: { color: ct.actual }, lineStyle: { color: ct.actual, width: 2 },
+        markLine: { silent: true, data: [{ yAxis: 0 }], lineStyle: { color: ct.axis, type: "dotted" } } },
+      { name: "预测 · 共识", type: "line", data: r.predicted, showSymbol: false, connectNulls: false,
+        itemStyle: { color: ct.gold }, lineStyle: { color: ct.gold, width: 1.5, type: "dashed" } },
+    ],
+  }, { notMerge: true });
+  qrEqChart.resize();
 }
 
 async function qrGenerate() {
   const btn = document.getElementById("qr-run");
   if (btn.disabled) return;
   const date = document.getElementById("qr-date").value;
-  if (!confirm("将用一次 LLM 调用生成 " + date + " 的全部席位短评（只写实验表，不动原圆桌页）。确认？")) return;
+  if (!confirm("将用一次 LLM 调用生成 " + date + " 的全部席位短评，并自动采纳到正式观点 / 复盘 / 论坛（与每日 8:50 定时任务同一链路）。确认？")) return;
   btn.disabled = true;
-  btn.textContent = "调用中…";
+  btn.textContent = "生成中…";
   try {
     const r = await API("POST", "/api/quickround/generate", { date });
     if (r.error) showToast("生成未完成：" + r.error);
-    else showToast(`一次调用完成：${r.run.seats.length} 个席位，${r.run.prompt_tokens + r.run.completion_tokens} tokens`);
-    await qrLoad();
+    else if (r.adopt && r.adopt.ok) showToast(`已生成并自动采纳：${r.adopt.posts} 席观点 / ${r.adopt.judgments} 条判断`);
+    else if (r.adopt && !r.adopt.ok) showToast("已生成，但自动采纳失败：" + r.adopt.msg);
+    else showToast(`生成完成：${r.run.seats.length} 个席位`);
   } catch (e) {
     showToast("生成失败：" + e.message);
   } finally {
-    btn.disabled = false;
-    btn.textContent = "一次调用生成";
+    await qrLoad();   // qrPaint 按实际状态恢复按钮（已生成→禁用）
   }
 }
 
-async function qrAdopt() {
-  const btn = document.getElementById("qr-adopt");
-  if (btn.disabled) return;
-  const date = document.getElementById("qr-date").value;
-  const again = (qrData.run && qrData.run.adopted_at);
-  const msg = again
-    ? "将用当前合并版结果覆盖更新 " + date + " 的正式观点与复盘（幂等，论坛不重复刷屏）。确认？"
-    : "将把 " + date + " 的合并版结果写成正式观点、复盘判断与论坛存档（原圆桌页立即可见）。确认？";
-  if (!confirm(msg)) return;
-  btn.disabled = true;
-  btn.textContent = "采纳中…";
-  try {
-    const r = await API("POST", "/api/quickround/adopt", { date });
-    if (r.ok) {
-      showToast(`已采纳：${r.posts} 席观点 / ${r.judgments} 条判断 / ${r.reviewed} 条判定`);
-      await qrLoad();
-    } else {
-      showToast("采纳失败：未知错误");
-    }
-  } catch (e) {
-    showToast("采纳失败：" + e.message);
-  } finally {
-    btn.disabled = false;
-  }
-}
+// qrAdopt 已于 2026-12-03 移除：采纳改为生成成功后后端自动执行（与 8:50 cron 同链路），
+// 页面不再提供独立采纳入口；已生成未采纳的旧数据由按钮「已生成 · 补采纳」兜底。
 
 // ===== 共识回测块：净方向分 vs 实际收益（方向 + 幅度偏差）=====
 async function qrLoadBacktest() {
@@ -235,7 +321,7 @@ function qrPaintBacktest(r) {
       <td>${b.hit_rate == null ? "—" : b.hit_rate + "%"}</td>
     </tr>`;
   }).join("");
-  el.innerHTML = `<div class="rt-indices">${cards}</div>${note}
+  el.innerHTML = `<div class="rt-indices qr-bt-indices">${cards}</div>${note}
     <div class="table-wrap"><table class="qr-table">
       <thead><tr><th>标的</th><th>样本</th><th>净方向分</th><th>预期收益</th><th>实际收益</th><th>偏差</th><th>方向一致</th></tr></thead>
       <tbody>${rows || '<tr><td colspan="7" class="muted">无明细</td></tr>'}</tbody>
@@ -306,9 +392,10 @@ async function qrGenerateRead(session) {
     await API("POST", "/api/quickround/reads/generate", { session });
     showToast("今日" + label + "解读已生成");
   } catch (e) {
-    showToast("生成失败：" + e.message);
+    // 409 = 被约束挡住（非交易日/无观点/底盘不足/同段已存在），不是故障，原样展示原因
+    showToast(e.message);
   } finally {
-    // 按钮状态统一按实际存档刷新：成功→禁用，失败→恢复可点
+    // 按钮状态统一按实际存档刷新：成功→禁用，被约束挡住→恢复可点但会再次提示
     await qrLoadReads(qrToday() + "|" + session);
   }
 }

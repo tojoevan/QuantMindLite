@@ -394,6 +394,17 @@ function rtRenderIndices() {
     </div>`).join("");
 }
 
+// 系统建议（Prediction 表，本地策略信号）：附日期展示；超过 7 天未刷新标记「旧」，
+// 与 AI 席位共识（每日自动刷新）并列时不再误导——两者机制不同，允许方向不一致。
+function rtSignalCell(h) {
+  if (!h.latest_signal) return "—";
+  const d = h.latest_signal_date || "";
+  const stale = d && d < new Date(Date.now() + 8 * 3600 * 1000 - 7 * 86400000)
+    .toISOString().slice(0, 10);
+  const tip = stale ? "（信号已停更，不可作为当前建议；每日 14:40 自动刷新）" : "（每日 14:40 自动刷新）";
+  return `${escapeHtml(h.latest_signal)} <span class="muted" title="${tip}">${escapeHtml(d.slice(5))}${stale ? " · 旧" : ""}</span>`;
+}
+
 // AI 席位共识（rtreview.consensus_by_code）：verdict 配色沿用既有 pos/neg/flat 约定，
 // 观望用 muted。⚠️ 这是「最近一个观点日」的快照，不是实时信号。
 function rtConsCls(v) {
@@ -431,7 +442,7 @@ function rtRenderHoldings() {
       <td>${h.market_value == null ? "—" : h.market_value}</td>
       <td class="${rtChgCls(h.return_pct)}">${h.return_pct == null ? "—" : rtFmtChg(h.return_pct)}</td>
       <td class="${rtChgCls(h.day_chg_pct)}">${rtFmtChg(h.day_chg_pct)}</td>
-      <td>${h.latest_signal ? escapeHtml(h.latest_signal) : "—"}</td>
+      <td>${rtSignalCell(h)}</td>
       <td>${rtConsCell(h.consensus)}</td>
     </tr>`).join("");
 }

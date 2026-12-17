@@ -32,7 +32,6 @@ from db import (
     NewsDigest,
     NewsItem,
     RtReview,
-    RoundtablePost,
     SettleReport,
     engine,
 )
@@ -185,14 +184,6 @@ def _check_market(db) -> dict:
                   note="QDII 净值有 T+1 延迟")
 
 
-def _check_roundtable(db) -> dict:
-    last_date = db.query(func.max(RoundtablePost.date)).scalar()
-    age_d = _days_since(last_date)
-    return _check("roundtable", "圆桌观点", "手动 / 每日",
-                  None if age_d is None else age_d * 24, 96,
-                  last_date or "—")
-
-
 def _check_rt_review(db) -> dict:
     last_date = db.query(func.max(RtReview.date)).scalar()
     age_d = _days_since(last_date)
@@ -270,7 +261,10 @@ def status(db) -> dict:
         _check_news_digest(db),
         _check_settle(db),
         _check_market(db),
-        _check_roundtable(db),
+        # 圆桌观点（2026-11-18 起不再巡检）：它是纯手动产出，cron 里没有生成任务，
+        # 原 96h 阈值会让它永久处于 ERROR 并每 6 小时推一次警报到手机——
+        # 属于「规则假设了不存在的调度」，不是真故障。若将来加了自动生成任务，
+        # 请连同心跳一起接回这里（参考 _check_rt_review 的 _apply_heartbeat 用法）。
         _check_rt_review(db),
         _check_backup(),
     ]

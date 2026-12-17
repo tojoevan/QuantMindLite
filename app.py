@@ -32,7 +32,7 @@ from db import (
     User, Session as SessionModel, PasswordResetRequest,
     RoundtableSeat, RoundtablePost, RoundtableStyle, ForumThread, ForumPost, Setting,
     NewsFeed, NewsItem, NewsInjectLog, NewsDigest, SettleReport, LLMCallLog,
-    RtAnalysis, QuickRoundRun, ConsensusRead, TradeLog,
+    RtAnalysis, RtReview, QuickRoundRun, ConsensusRead, TradeLog,
     ChiefGoal, ChiefSession, ChiefTurn, ChiefAction, WatchlistItem,
 )
 from models import (
@@ -60,6 +60,7 @@ import newsfetch
 import newsai
 import rtreview
 import ops
+import heartbeat
 
 app = FastAPI(title="慢量化", version="0.1.0")
 
@@ -463,6 +464,25 @@ def ops_status(u: User = Depends(get_current_user), db: Session = Depends(get_db
     if not u.is_admin:
         raise HTTPException(403, "forbidden")
     return ops.status(db)
+
+
+@app.get("/api/ops/heatmap")
+def ops_heatmap(days: int = 30, u: User = Depends(get_current_user)):
+    """定时任务运行热力图数据（管理员）：近 N 天每天各任务的最差状态。
+
+    数据源 heartbeat 运行历史（history.log，各任务 beat 时自动追加）；
+    同日多次执行按 fail > skip > ok 取最差。days 上限 92，防止一次拖全量。
+    """
+    if not u.is_admin:
+        raise HTTPException(403, "forbidden")
+    days = max(7, min(int(days or 30), 92))
+    rows = heartbeat.read_history(days)
+    tasks = sorted({r["task"] for r in rows})
+    grid = {}
+    for r in rows:
+        grid.setdefault(r["task"], {})[r["date"]] = {
+            "status": r["status"], "detail": r["detail"], "runs": r["runs"]}
+    return {"days": days, "tasks": tasks, "grid": grid}
 
 
 # ---------------- 管理员：用户与重置管理 ----------------
@@ -2660,6 +2680,10 @@ def _quickround_brief(u, db, date_s: str):
         L.append(f"- {h['name']}（{h['code'] or h['market']}）：现价 {h.get('latest_close')}，"
                  f"收益率 {h.get('return_pct')}%，今日 {h.get('day_chg_pct')}%")
     L.append(newsai.news_prompt_block(items))
+    # 组合纪律 R1–R8 精简版：约束各席位的调仓方向判断（加仓条件/退出依据/频率红线）。
+    # 单一来源 portfolio_rules.py（完整版给主事，此处精简以控 token）。
+    from portfolio_rules import RULES_PROMPT_BLOCK_SHORT
+    L.append(RULES_PROMPT_BLOCK_SHORT)
     L.append("## 席位设定（必须逐个输出，不得遗漏或增加）")
     for s in seats:
         persona = _resolve_persona(s, db)
@@ -2728,7 +2752,12 @@ def quickround_get(date: Optional[str] = None, u: User = Depends(get_current_use
 @app.post("/api/quickround/generate")
 def quickround_generate(body: Optional[dict] = None, u: User = Depends(get_current_user),
                         db: Session = Depends(get_db)):
-    """一次 LLM 调用生成全部启用席位的短评；只写 quickround_runs。"""
+    """一次 LLM 调用生成全部启用席位的短评；成功后**自动采纳**到正式链路。
+
+    2026-12-03 起：生成成功（模型输出解析通过）即调 quickround_adopt，与每日
+    8:50 定时任务同一链路（生成 → 采纳三表落库），页面不再提供独立采纳按钮。
+    采纳失败不回滚生成结果——数据已存 quickround_runs，次日 cron 会补采纳。
+    """
     if not u.is_admin:
         raise HTTPException(403, "forbidden")
     date_s = ((body or {}).get("date") or "").strip() or _cn_today()
@@ -2778,7 +2807,116 @@ def quickround_generate(body: Optional[dict] = None, u: User = Depends(get_curre
     run.via_relay = int(bool(conf.get("via_relay")))
     db.commit()
     db.refresh(run)
-    return {"ok": not error, "error": error, "run": _quickround_run_out(run)}
+    # 自动采纳：与 cron 同一链路；失败不回滚生成结果，次日 cron 会补采纳
+    adopt = None
+    if not error:
+        try:
+            ar = quickround_adopt(body={"date": date_s}, u=u, db=db)
+            adopt = {"ok": True, "posts": ar.get("posts"), "judgments": ar.get("judgments"),
+                     "reviewed": ar.get("reviewed")}
+        except HTTPException as e:
+            adopt = {"ok": False, "msg": str(e.detail)}
+        except Exception as e:  # noqa: BLE001 - 采纳失败不拖垮生成响应
+            adopt = {"ok": False, "msg": f"{type(e).__name__}: {e}"}
+    return {"ok": not error, "error": error, "run": _quickround_run_out(run), "adopt": adopt}
+
+
+@app.get("/api/quickround/equity")
+def quickround_equity(horizon: str = "t1", u: User = Depends(get_current_user),
+                      db: Session = Depends(get_db)):
+    """总仓位收益曲线（实际） + 共识预测线。
+
+    实际线：账户总权益（市值 + 累计已实现）逐日累计收益率，复用 _account_totals
+    唯一口径；起点 = 首个共识观点日（与预测线可对比）。⚠️ 近似口径：持仓数量与
+    成本是当前快照，历史段按「静态持仓」近似（Feedback 已实现部分按日期真实累积）。
+
+    预测线：每个共识观点日，用当日各持仓标的的净方向分（席位置信×命中率加权，
+    同回测口径，不筛成熟样本）换算预期收益 = score/100 × 满幅锚点（全量成熟样本
+    |ret| P90），按当日市值权重加权合成账户预期日收益，落在**下一交易日**，
+    逐日连乘成累计曲线。锚点随 horizon（t1/t5）变化。
+    """
+    tag = horizon if horizon in ("t1", "t5") else "t1"
+    projects = _chief_rule_projects(u, db)
+    held = [p for p in projects if float(p.position_shares or 0.0) > 1e-9]
+    if not held:
+        return {"dates": [], "actual": [], "predicted": [], "anchor": None,
+                "cons_dates": [], "note": "当前无持仓标的"}
+    shares_by_pid = {p.id: float(p.position_shares or 0.0) for p in held}
+    code_by_pid = {p.id: (p.code or "").strip() for p in held}
+
+    mp_rows = (db.query(MarketPrice.project_id, MarketPrice.date, MarketPrice.close)
+               .filter(MarketPrice.project_id.in_([p.id for p in held]))
+               .order_by(MarketPrice.project_id, MarketPrice.date).all())
+    dates = sorted({r.date for r in mp_rows})
+    close_map = {}
+    for pid, d, close in mp_rows:
+        close_map.setdefault(pid, []).append((d, close))
+
+    def last_close(pid: int, d: str):
+        best = None
+        for dd, c in close_map.get(pid, []):
+            if dd <= d:
+                best = c
+            else:
+                break
+        return best
+
+    bt = rtreview.consensus_backtest(db, days=0, horizon=tag)
+    anchor = bt.get("anchor")
+
+    # 共识日 → 各标的净分（全部判断；预测不依赖事后收益）
+    rev_rows = db.query(RtReview).all()
+    rate_w = rtreview._seat_rate_weights(db)
+    by_date_code = {}
+    for r in rev_rows:
+        by_date_code.setdefault((r.date, r.code), []).append(r)
+    cons_dates = sorted({d for (d, _c) in by_date_code})
+
+    # 预测：每个共识日，按当日持仓市值权重 × 各标的预期收益，落到下一交易日
+    pred_ret_by_date = {}
+    for d in cons_dates:
+        scores = {code: rtreview._net_score(rs, rate_w)["score"]
+                  for (dd, code), rs in by_date_code.items() if dd == d}
+        vals, tot = {}, 0.0
+        for p in held:
+            c = last_close(p.id, d)
+            if c is not None:
+                v = shares_by_pid[p.id] * float(c)
+                vals[p.id] = v
+                tot += v
+        if tot <= 1e-9 or not scores:
+            continue
+        exp = 0.0
+        for p in held:
+            code = code_by_pid[p.id]
+            if p.id in vals and code in scores:
+                exp += (vals[p.id] / tot) * (scores[code] / 100.0) * (anchor or 0.0)
+        nxt = next((x for x in dates if x > d), None)
+        if nxt is not None:
+            pred_ret_by_date[nxt] = pred_ret_by_date.get(nxt, 0.0) + exp
+
+    chart_dates = [d for d in dates if d >= cons_dates[0]] if cons_dates else dates[-60:]
+
+    # 实际线：账户总权益逐日累计收益率（复用 _account_totals 唯一口径）
+    eq0, actual = None, []
+    for d in chart_dates:
+        t = _account_totals(projects, db, asof=d)
+        eq = float(t["market_value"]) + float(t["realized"])
+        if eq0 is None:
+            eq0 = eq
+        actual.append(round((eq / eq0 - 1) * 100, 3) if eq0 else 0.0)
+
+    # 预测线：首个预测日起连乘，之前为 null（不画）
+    cum, started, predicted = 1.0, False, []
+    for d in chart_dates:
+        if d in pred_ret_by_date:
+            started = True
+            cum *= (1 + pred_ret_by_date[d] / 100.0)
+        predicted.append(round((cum - 1) * 100, 3) if started else None)
+
+    return {"dates": chart_dates, "actual": actual, "predicted": predicted,
+            "anchor": anchor, "cons_dates": cons_dates,
+            "latest_mature": bt.get("latest")}
 
 
 @app.get("/api/quickround/backtest")
@@ -2828,7 +2966,8 @@ def quickround_read_generate(body: Optional[dict] = None,
                              u: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """生成当日某时段解读（管理员）：纯程序生成，零 LLM，含 T+1/T+5 双窗口结论。
 
-    硬约束：同一天同一时段只能生成一次——已存在直接 409，不覆盖。
+    约束与服务器 cron 共用 rtreview.daily_read_guard：非交易日、当日无观点、
+    回测底盘不足、盘前盘后内容相同、同段已存在——任一命中均 409 并返回原因。
     """
     if not u.is_admin:
         raise HTTPException(403, "forbidden")
@@ -2836,11 +2975,9 @@ def quickround_read_generate(body: Optional[dict] = None,
     if sess not in ("pre", "post"):
         raise HTTPException(400, "session 必须是 pre（盘前）或 post（盘后）")
     today = _cn_today()
-    existed = (db.query(ConsensusRead)
-               .filter(ConsensusRead.date == today, ConsensusRead.session == sess).first())
-    if existed:
-        raise HTTPException(409, "今日该时段解读已生成，每时段仅允许一次")
-    content, snap = rtreview.interpret_daily(db, sess)
+    ok, reason, content, snap = rtreview.daily_read_guard(db, sess, today)
+    if not ok:
+        raise HTTPException(409, reason)
     row = ConsensusRead(date=today, session=sess, horizon="both", content=content,
                         snapshot_json=json.dumps(snap, ensure_ascii=False))
     db.add(row)

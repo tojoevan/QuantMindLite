@@ -452,6 +452,19 @@ def fetch_a_hist(code: str, days: int = 250):
     return fetch_hist(code, "A", days)
 
 
+def fetch_fund_nav_recent(code: str, days: int = 30):
+    """近 N 天场外基金净值（窄窗口快查）。
+
+    与 fetch_hist 的 fund 分支不同：那边强制 ≥365 天全量窗口（补历史用），
+    分页多、在本 VPS 上要几十秒；盘后核对只需要「前收 + 当日」两根净值，
+    用 30 天窗口一页就能拿完。返回 (rows, source)，rows 为 [(date, nav), ...] 升序。
+    """
+    got = resolve_symbol(code, "fund")
+    if not got:
+        raise ValueError(f"无法识别基金代码「{code}」")
+    return _fetch_fund_nav(got[0], days), "东财基金净值"
+
+
 # ---------------- 代码检索（新建标的时自动带出名称与品种） ----------------
 _SMARTBOX_API = "https://proxy.finance.qq.com/ifzqgtimg/appstock/smartbox/search/get?q="
 _EM_SUGGEST_API = "https://searchadapter.eastmoney.com/api/suggest/get?input="

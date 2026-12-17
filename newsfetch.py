@@ -439,9 +439,20 @@ def refresh_feed(db, feed: NewsFeed, limit: int = 60, retries: int = None) -> di
                    .filter(NewsItem.canonical_key.in_(cks)).all()}
 
     added = updated = 0
+    # 批次内 guid 去重（2026-11-18）：session 是 autoflush=False，下面这个
+    # `db.query(...).first()` **看不到本轮刚 add、还没 flush 的对象**。所以同一个
+    # 源一次抓取里若出现两条相同 guid（同文重复推送 / 镜像条目），第二条照样查不到
+    # 已存在，于是又 add 一次，最后 commit 时撞 uq_news_item_feed_guid，
+    # 整个 refresh_all 掀翻——历史事故详见 refresh_all 的 except 注释。
+    # 这里先按 guid 挡一道，根除本条路径上的唯一约束冲突。
+    seen_guid = set()
     for e in entries[:max(1, limit)]:
+        g = e["guid"]
+        if g in seen_guid:
+            continue
+        seen_guid.add(g)
         obj = (db.query(NewsItem)
-               .filter(NewsItem.feed_id == feed.id, NewsItem.guid == e["guid"])
+               .filter(NewsItem.feed_id == feed.id, NewsItem.guid == g)
                .first())
         if obj is not None:
             # 源内更新；star / ai_* 属于本地状态，绝不覆盖
@@ -459,7 +470,7 @@ def refresh_feed(db, feed: NewsFeed, limit: int = 60, retries: int = None) -> di
         if ck and ck in seen_ck:
             continue
         db.add(NewsItem(
-            feed_id=feed.id, guid=e["guid"], title=e["title"][:500], link=e["link"][:900],
+            feed_id=feed.id, guid=g, title=e["title"][:500], link=e["link"][:900],
             author=e["author"], source_name=e["source_name"], category=e["category"],
             summary=e["summary"], published_at=e["published_at"],
             canonical_key=ck,
@@ -496,7 +507,36 @@ def refresh_all(db, feed_id=None, limit: int = 60) -> dict:
     else:
         q = q.filter(NewsFeed.enabled == 1)
     feeds = q.order_by(NewsFeed.sort, NewsFeed.id).all()
-    results = [refresh_feed(db, f, limit) for f in feeds]
+    # 先取 (id, 名称) 快照：下面单源失败时会 commit/rollback，ORM 对象随之过期，
+    # 事后再读 f.title 会触发重载，反而可能把兜底逻辑本身搞挂。
+    targets = [(f.id, (f.title or "")) for f in feeds]
+    results = []
+    for fid, fname in targets:
+        try:
+            feed = db.query(NewsFeed).filter(NewsFeed.id == fid).first()
+            if feed is None:
+                continue
+            results.append(refresh_feed(db, feed, limit))
+        except Exception as e:              # noqa: BLE001 —— 单源失败不能拖垮整批
+            # 2026-11-18 事故：一个源撞 UNIQUE(feed_id,guid) 直接把本函数掀翻，
+            # 排在它后面的源（最多 7 个）一个都没跑，当天白天断档 8.5 小时，
+            # 而巡检只报「资讯抓取异常」，看不出是「一个源崩了、其余被连坐」。
+            # 纪律与 workbench/scripts/monitor.py 的 per-server 容错一致：
+            # 回滚该源未提交状态、记 error、继续下一个源。
+            db.rollback()
+            msg = f"{type(e).__name__}: {e}"[:400]
+            try:
+                feed = db.query(NewsFeed).filter(NewsFeed.id == fid).first()
+                if feed is not None:
+                    feed.last_fetched = datetime.utcnow()
+                    feed.last_status = "error"
+                    feed.last_error = msg
+                    db.commit()
+            except Exception:               # noqa: BLE001 —— 落状态失败也不能中断整批
+                db.rollback()
+            print(f"[刷新异常] {fname or fid}: {msg}")
+            results.append({"feed_id": fid, "ok": False, "status": "error",
+                            "empty": False, "error": msg, "added": 0, "updated": 0})
     return {
         "feeds": len(results),
         "ok": sum(1 for r in results if r.get("ok")),
