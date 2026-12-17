@@ -19,11 +19,18 @@ const _fetchWithRetry = (path, opt, attempt = 0) => {
 };
 
 const API = (method, path, body) => {
+  const usedToken = token;
   const opt = { method, headers: {} };
-  if (token) opt.headers["Authorization"] = "Bearer " + token;
+  if (usedToken) opt.headers["Authorization"] = "Bearer " + usedToken;
   if (body) { opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); }
   return _fetchWithRetry(path, opt).then(r => {
-    if (r.status === 401) { doLogout(); enterGuest(); throw new Error("登录已失效，请重新登录"); }
+    if (r.status === 401) {
+      // 只让「当前 token 发出的请求」触发登出。统一认证回调期间可能有旧 token
+      // 发出的慢请求（如 /api/ops/status）晚到；若此时已经换成了新 token，
+      // 这个迟到的 401 绝不能清掉刚建立的新会话，否则会反复跳回登录页。
+      if (usedToken && token === usedToken) { doLogout(); enterGuest(); }
+      throw new Error("登录已失效，请重新登录");
+    }
     if (r.status === 403) { throw new Error("无权限（需要管理员）"); }
     if (r.status === 204) return null;
     if (!r.ok) {

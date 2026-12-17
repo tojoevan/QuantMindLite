@@ -282,12 +282,20 @@ function oidcAuthMessage(text) {
   if (msg) { msg.style.color = "#f85149"; msg.textContent = text; }
 }
 
+function clearClientAuthState() {
+  token = ""; me = null;
+  try { localStorage.removeItem("qw_token"); localStorage.removeItem("qw_user"); } catch (e) {}
+}
+
 async function handleOidcHash() {
   const h = window.location.hash || "";
   if (h.startsWith("#sso_code=")) {
     let code = "";
     try { code = decodeURIComponent(h.slice("#sso_code=".length)); } catch (e) { code = ""; }
     window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    // 同步清掉旧的本地登录态，避免后续脚本（如 04-about-users 的顶栏巡检）
+    // 在换码完成前用旧 token 发请求；新会话会由 onAuthSuccess 重新写入。
+    clearClientAuthState();
     if (!code) { oidcAuthMessage(OIDC_ERROR_MESSAGES.oidc_failed); return true; }
     try {
       const r = await API("POST", "/api/auth/oidc/exchange", { code });
@@ -301,6 +309,7 @@ async function handleOidcHash() {
     let reason = "";
     try { reason = decodeURIComponent(h.slice("#sso_error=".length)); } catch (e) { reason = ""; }
     window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    clearClientAuthState();
     oidcAuthMessage(OIDC_ERROR_MESSAGES[reason] || OIDC_ERROR_MESSAGES.oidc_failed);
     return true;
   }
